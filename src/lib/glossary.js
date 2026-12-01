@@ -29,6 +29,7 @@ const TRANSLATION_MAX = 120;
 const NO_BOUNDARY = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const LANG_PART = /^([a-z]{2,3}):(.*)$/s;
 const WORD = '[\\p{L}\\p{N}_]';
+const isAllCaps = (s) => /\p{Lu}/u.test(s) && !/\p{Ll}/u.test(s);
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -66,7 +67,7 @@ export function applyGlossary(text, entries, mode = 'source', lang = '') {
     const to = repl.get(m[0].toLowerCase());
     out += text.slice(last, m.index);
     last = m.index + m[0].length;
-    if (m[0] === to) {
+    if (m[0] === to || (m[0].toLowerCase() === to.toLowerCase() && isAllCaps(to) && !isAllCaps(m[0]))) {
       out += m[0];
       continue;
     }

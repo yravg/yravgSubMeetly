@@ -88,6 +88,14 @@ const CASES = [
   { name: 'tr_colon_not_lang_map_stays_plain', text: 'Check note.', entries: [{ term: 'note', heard: [], translation: 'Ratio: 1:2' }], mode: 'translation', lang: 'id' },
   { name: 'source_mode_ignores_translation_cell', text: 'Install wellhead and flare.', entries: EPCI, mode: 'source', lang: 'id' },
   { name: 'tr_3letter_lang_tet', text: 'Haree wellhead agora.', entries: [{ term: 'wellhead', heard: [], translation: 'tet:ulun posu|id:kepala sumur' }], mode: 'translation', lang: 'tet' },
+
+  // E2b: all-caps acronyms skip case-only fixes (45-50)
+  { name: 'acronym_who_lower_skipped', text: 'who is speaking today', entries: [{ term: 'WHO', heard: ['w h o'], translation: '' }], mode: 'source', lang: '' },
+  { name: 'acronym_who_title_skipped', text: 'Who called the meeting', entries: [{ term: 'WHO', heard: ['w h o'], translation: '' }], mode: 'source', lang: '' },
+  { name: 'acronym_who_exact_unmarked', text: 'WHO published the guidance', entries: [{ term: 'WHO', heard: ['w h o'], translation: '' }], mode: 'source', lang: '' },
+  { name: 'acronym_mas_indonesian_skipped', text: 'Mas Andi dan mas Budi hadir di rapat MAS', entries: [{ term: 'MAS', heard: ['m a s'], translation: '' }], mode: 'source', lang: '' },
+  { name: 'acronym_pln_heard_as_still_fixed', text: 'Hubungi P L N segera', entries: [{ term: 'PLN', heard: ['P L N'], translation: '' }], mode: 'source', lang: '' },
+  { name: 'lowercase_term_topsides_still_fixes_title', text: 'Inspect Topsides before sailaway', entries: [{ term: 'topsides', heard: [], translation: '' }], mode: 'source', lang: '' },
 ];
 
 const golden = CASES.map((c) => ({

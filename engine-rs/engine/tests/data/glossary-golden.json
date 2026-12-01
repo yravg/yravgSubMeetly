@@ -554,19 +554,8 @@
     "mode": "source",
     "lang": "",
     "expected": {
-      "text": "SIMOPS and PTTEP are ready",
-      "marks": [
-        {
-          "from": "simops",
-          "to": "SIMOPS",
-          "at": 0
-        },
-        {
-          "from": "pttep",
-          "to": "PTTEP",
-          "at": 11
-        }
-      ]
+      "text": "simops and pttep are ready",
+      "marks": []
     }
   },
   {
@@ -630,13 +619,8 @@
     "mode": "source",
     "lang": "",
     "expected": {
-      "text": "PTTEP met PTTEP and PTTEP",
+      "text": "PTTEP met pttep and PTTEP",
       "marks": [
-        {
-          "from": "pttep",
-          "to": "PTTEP",
-          "at": 10
-        },
         {
           "from": "p t t e p",
           "to": "PTTEP",
@@ -1251,13 +1235,8 @@
     "mode": "source",
     "lang": "",
     "expected": {
-      "text": "say A B C then AB",
+      "text": "say a b c then AB",
       "marks": [
-        {
-          "from": "a b c",
-          "to": "A B C",
-          "at": 4
-        },
         {
           "from": "a b",
           "to": "AB",
@@ -1303,13 +1282,8 @@
     "mode": "source",
     "lang": "",
     "expected": {
-      "text": "use C++ and C++ now",
+      "text": "use c++ and C++ now",
       "marks": [
-        {
-          "from": "c++",
-          "to": "C++",
-          "at": 4
-        },
         {
           "from": "see plus plus",
           "to": "C++",
@@ -2528,17 +2502,12 @@
     "mode": "translation",
     "lang": "id",
     "expected": {
-      "text": "Periksa SIMOPS dan PTTEP.",
+      "text": "Periksa SIMOPS dan pttep.",
       "marks": [
         {
           "from": "sim ops",
           "to": "SIMOPS",
           "at": 8
-        },
-        {
-          "from": "pttep",
-          "to": "PTTEP",
-          "at": 19
         }
       ]
     }
@@ -2650,6 +2619,130 @@
           "from": "wellhead",
           "to": "ulun posu",
           "at": 6
+        }
+      ]
+    }
+  },
+  {
+    "name": "acronym_who_lower_skipped",
+    "text": "who is speaking today",
+    "entries": [
+      {
+        "term": "WHO",
+        "heard": [
+          "w h o"
+        ],
+        "translation": ""
+      }
+    ],
+    "mode": "source",
+    "lang": "",
+    "expected": {
+      "text": "who is speaking today",
+      "marks": []
+    }
+  },
+  {
+    "name": "acronym_who_title_skipped",
+    "text": "Who called the meeting",
+    "entries": [
+      {
+        "term": "WHO",
+        "heard": [
+          "w h o"
+        ],
+        "translation": ""
+      }
+    ],
+    "mode": "source",
+    "lang": "",
+    "expected": {
+      "text": "Who called the meeting",
+      "marks": []
+    }
+  },
+  {
+    "name": "acronym_who_exact_unmarked",
+    "text": "WHO published the guidance",
+    "entries": [
+      {
+        "term": "WHO",
+        "heard": [
+          "w h o"
+        ],
+        "translation": ""
+      }
+    ],
+    "mode": "source",
+    "lang": "",
+    "expected": {
+      "text": "WHO published the guidance",
+      "marks": []
+    }
+  },
+  {
+    "name": "acronym_mas_indonesian_skipped",
+    "text": "Mas Andi dan mas Budi hadir di rapat MAS",
+    "entries": [
+      {
+        "term": "MAS",
+        "heard": [
+          "m a s"
+        ],
+        "translation": ""
+      }
+    ],
+    "mode": "source",
+    "lang": "",
+    "expected": {
+      "text": "Mas Andi dan mas Budi hadir di rapat MAS",
+      "marks": []
+    }
+  },
+  {
+    "name": "acronym_pln_heard_as_still_fixed",
+    "text": "Hubungi P L N segera",
+    "entries": [
+      {
+        "term": "PLN",
+        "heard": [
+          "P L N"
+        ],
+        "translation": ""
+      }
+    ],
+    "mode": "source",
+    "lang": "",
+    "expected": {
+      "text": "Hubungi PLN segera",
+      "marks": [
+        {
+          "from": "P L N",
+          "to": "PLN",
+          "at": 8
+        }
+      ]
+    }
+  },
+  {
+    "name": "lowercase_term_topsides_still_fixes_title",
+    "text": "Inspect Topsides before sailaway",
+    "entries": [
+      {
+        "term": "topsides",
+        "heard": [],
+        "translation": ""
+      }
+    ],
+    "mode": "source",
+    "lang": "",
+    "expected": {
+      "text": "Inspect topsides before sailaway",
+      "marks": [
+        {
+          "from": "Topsides",
+          "to": "topsides",
+          "at": 8
         }
       ]
     }

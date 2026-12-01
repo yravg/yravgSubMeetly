@@ -115,6 +115,10 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+fn is_all_caps(s: &str) -> bool {
+    s.chars().any(char::is_uppercase) && !s.chars().any(char::is_lowercase)
+}
+
 /// Case-insensitive prefix match against a pre-lowercased needle. Returns matched byte length.
 fn match_prefix_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
     let mut h_indices = haystack.char_indices();
@@ -208,7 +212,11 @@ pub fn apply_glossary(text: &str, entries: &[GlossaryEntry], mode: Mode, lang: &
         }
         if let Some((mlen, to)) = matched_opt {
             let matched = &rest[..mlen];
-            if matched == to {
+            if matched == to
+                || (matched.to_lowercase() == to.to_lowercase()
+                    && is_all_caps(to)
+                    && !is_all_caps(matched))
+            {
                 out.push_str(matched);
                 out_utf16 += matched.encode_utf16().count();
             } else {
