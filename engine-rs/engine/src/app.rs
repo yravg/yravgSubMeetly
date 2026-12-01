@@ -136,6 +136,7 @@ pub struct App {
     live_lines: Mutex<std::collections::VecDeque<Value>>,
     calendar: Calendar,
     integrations: crate::integrations::Integrations,
+    packs: crate::packs::PackStore,
 }
 
 impl App {
@@ -186,6 +187,7 @@ impl App {
             });
         Self {
             calendar: Calendar::new(state_dir.clone()),
+            packs: crate::packs::PackStore::new(state_dir.clone()),
             state_dir,
             bench,
             models_path,
@@ -397,6 +399,11 @@ impl App {
                 let (prefs, stored) = self.load_ui_prefs();
                 self.json_response(request, 200, json!({ "prefs": prefs, "stored": stored }))
             }
+            "/packs" => self.json_response(
+                request,
+                200,
+                json!({ "field": self.active_field(), "packs": self.packs.list() }),
+            ),
             _ => {
                 if let Some(rest) = path.strip_prefix("/notes/") {
                     let note_id = percent_decode(rest);
@@ -438,6 +445,7 @@ impl App {
             "/engine/models" => self.post_engine_models(request),
             "/engine/models/location" => self.post_models_location(request),
             "/ui-prefs" => self.post_ui_prefs(request),
+            "/packs/heard" => self.post_packs_heard(request),
             "/diarize" => self.post_diarize(request),
             "/notes/export" => self.post_notes_export(request),
             "/notes" => self.post_notes(request),
@@ -2154,7 +2162,7 @@ impl App {
                 json!({ "error": "body needs theme and/or reskin" }),
             );
         };
-        if !["theme", "reskin", "captionSurface", "srcLang", "tgtLang"]
+        if !["theme", "reskin", "captionSurface", "srcLang", "tgtLang", "field"]
             .iter()
             .any(|k| patch.contains_key(*k))
         {
@@ -2566,8 +2574,58 @@ impl App {
                     prefs.insert(key.to_string(), Value::String(code));
                 }
             }
+            if let Some(Value::String(field)) = saved.get("field") {
+                if crate::packs::is_valid_field(field) {
+                    prefs.insert("field".to_string(), Value::String(field.clone()));
+                }
+            }
         }
         (Value::Object(prefs), true)
+    }
+
+    fn active_field(&self) -> String {
+        let (prefs, _) = self.load_ui_prefs();
+        prefs
+            .get("field")
+            .and_then(Value::as_str)
+            .filter(|f| crate::packs::is_valid_field(f))
+            .unwrap_or("general")
+            .to_string()
+    }
+
+    fn post_packs_heard(&self, request: &Request) -> Response {
+        let Some(payload) = parse_body(&request.body) else {
+            return self.json_response(request, 400, json!({ "error": "invalid JSON body" }));
+        };
+        let str_field = |k: &str| {
+            payload
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+        };
+        let (field, term, heard) = (str_field("field"), str_field("term"), str_field("heard"));
+        if field.is_empty() || term.is_empty() || heard.is_empty() {
+            return self.json_response(
+                request,
+                400,
+                json!({ "error": "field, term, and heard are required" }),
+            );
+        }
+        match self.packs.add_heard(field, term, heard) {
+            Ok(owner_terms) => self.json_response(
+                request,
+                200,
+                json!({
+                    "ok": true,
+                    "field": field,
+                    "term": term,
+                    "heard": heard,
+                    "ownerTerms": owner_terms,
+                }),
+            ),
+            Err(reason) => self.json_response(request, 400, json!({ "error": reason })),
+        }
     }
 
     fn save_ui_prefs(&self, patch: &Map<String, Value>) -> Value {
@@ -2593,6 +2651,11 @@ impl App {
         for (key, auto) in [("srcLang", true), ("tgtLang", false)] {
             if let Some(code) = patch.get(key).and_then(|v| ui_lang(v, auto)) {
                 prefs.insert(key.to_string(), Value::String(code));
+            }
+        }
+        if let Some(Value::String(field)) = patch.get("field") {
+            if crate::packs::is_valid_field(field) {
+                prefs.insert("field".to_string(), Value::String(field.clone()));
             }
         }
         let prefs = Value::Object(prefs);
@@ -3228,5 +3291,77 @@ mod tests {
         assert_eq!(target_lang(Some("none")), "none");
         assert_eq!(ui_lang(&json!("auto"), true), Some("auto".to_string()));
         assert_eq!(ui_lang(&json!("auto"), false), None);
+    }
+
+    #[test]
+    fn packs_routes_and_ui_prefs_field_work_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("app-packs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let app = App::new(dir.clone());
+        let req = |method: &str, target: &str, body: Vec<u8>| Request {
+            method: method.to_string(),
+            target: target.to_string(),
+            headers: vec![("Host".into(), "127.0.0.1:17865".into())],
+            body,
+            body_file: None,
+            peer_loopback: true,
+        };
+
+        // Initially /ui-prefs has no `field` key; GET /packs reports "general".
+        let r = app.handle(&req("GET", "/ui-prefs", vec![]));
+        assert_eq!(r.status, 200);
+        assert!(r.body.as_ref().unwrap()["prefs"].get("field").is_none());
+
+        let r = app.handle(&req("GET", "/packs", vec![]));
+        assert_eq!(r.status, 200);
+        let b = r.body.unwrap();
+        assert_eq!(b["field"], "general");
+        assert_eq!(b["packs"][0]["slug"], "epci-offshore");
+        assert_eq!(b["packs"][0]["ownerTerms"], 0);
+
+        // Unknown field is ignored; registered slug is stored.
+        let r = app.handle(&req(
+            "POST",
+            "/ui-prefs",
+            br#"{"field":"bogus-field"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 200);
+        assert!(r.body.unwrap()["prefs"].get("field").is_none());
+
+        let r = app.handle(&req(
+            "POST",
+            "/ui-prefs",
+            br#"{"field":"epci-offshore"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body.unwrap()["prefs"]["field"], "epci-offshore");
+        let r = app.handle(&req("GET", "/packs", vec![]));
+        assert_eq!(r.body.unwrap()["field"], "epci-offshore");
+
+        // POST /packs/heard adds a heard form and rejects invalid/duplicate ones with 400.
+        let r = app.handle(&req(
+            "POST",
+            "/packs/heard",
+            br#"{"field":"epci-offshore","term":"SIMOPS","heard":"seem ops"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body.unwrap()["ownerTerms"], 1);
+
+        let r = app.handle(&req(
+            "POST",
+            "/packs/heard",
+            br#"{"field":"epci-offshore","term":"PTTEP","heard":"seem ops"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 400);
+
+        let r = app.handle(&req(
+            "POST",
+            "/packs/heard",
+            br#"{"field":"epci-offshore","term":"SIMOPS","heard":"simops"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 400);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

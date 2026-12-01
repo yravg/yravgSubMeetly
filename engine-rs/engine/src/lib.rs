@@ -24,6 +24,7 @@ pub mod ml;
 pub mod models;
 pub mod native_host;
 pub mod notes;
+pub mod packs;
 pub mod protocol;
 pub mod providers;
 pub mod server;
