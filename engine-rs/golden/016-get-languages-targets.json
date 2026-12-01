@@ -1,6 +1,6 @@
 {
   "name": "GET /languages/targets",
-  "capturedFrom": "native/server.py (faster_whisper/ctranslate2 stubbed; no model is exercised)",
+  "capturedFrom": "native/server.py (faster_whisper/ctranslate2 stubbed; no model is exercised); targets list extended for ASEAN languages 2026-12-02 (engine TARGET_LANGS)",
   "request": {
     "method": "GET",
     "path": "/languages/targets",
@@ -47,12 +47,57 @@
           "local": false
         },
         {
+          "code": "pt",
+          "via": "none",
+          "local": false
+        },
+        {
           "code": "id",
           "via": "none",
           "local": false
         },
         {
+          "code": "ms",
+          "via": "none",
+          "local": false
+        },
+        {
+          "code": "th",
+          "via": "none",
+          "local": false
+        },
+        {
           "code": "vi",
+          "via": "none",
+          "local": false
+        },
+        {
+          "code": "tl",
+          "via": "none",
+          "local": false
+        },
+        {
+          "code": "my",
+          "via": "none",
+          "local": false
+        },
+        {
+          "code": "km",
+          "via": "none",
+          "local": false
+        },
+        {
+          "code": "lo",
+          "via": "none",
+          "local": false
+        },
+        {
+          "code": "ta",
+          "via": "none",
+          "local": false
+        },
+        {
+          "code": "tet",
           "via": "none",
           "local": false
         },

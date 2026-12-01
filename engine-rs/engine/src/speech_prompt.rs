@@ -173,25 +173,36 @@ fn words_lower(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Echo guard: true when `source` is a substring of `prompt` (case-insensitive, normalized
-/// whitespace) OR has 3+ words that all come from `prompt`.
-pub fn is_prompt_echo(source: &str, prompt: &str) -> bool {
-    let norm_src = normalize_ws_lower(source);
-    let norm_prompt = normalize_ws_lower(prompt);
-    if norm_src.is_empty() || norm_prompt.is_empty() {
+/// Echo guard. In near-silence Whisper can write its prompt back as if it were speech; real speech
+/// that repeats a few words of the previous line must survive. So only these count as an echo:
+/// three or more comma-separated items that are all prompt terms (the term list read back), the
+/// previous line repeated word for word (three or more words), or a run of eight or more words
+/// copied from the prompt.
+pub fn is_prompt_echo(source: &str, prompt: &str, prev: &str) -> bool {
+    let src_words = words_lower(source);
+    if src_words.is_empty() || prompt.trim().is_empty() {
         return false;
     }
-    if norm_prompt.contains(&norm_src) {
+    let terms: HashSet<String> = prompt
+        .split([',', '.'])
+        .map(normalize_ws_lower)
+        .filter(|t| !t.is_empty())
+        .collect();
+    let parts: Vec<String> = source
+        .split([',', '.', ';'])
+        .map(normalize_ws_lower)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if parts.len() >= 3 && parts.iter().all(|p| terms.contains(p)) {
         return true;
     }
-    let src_words = words_lower(source);
-    if src_words.len() >= 3 {
-        let prompt_words: HashSet<String> = words_lower(prompt).into_iter().collect();
-        if src_words.iter().all(|w| prompt_words.contains(w)) {
-            return true;
-        }
+    if src_words.len() >= 3 && src_words == words_lower(prev) {
+        return true;
     }
-    false
+    src_words.len() >= 8
+        && words_lower(prompt)
+            .windows(src_words.len())
+            .any(|w| w == src_words.as_slice())
 }
 
 #[cfg(test)]
@@ -248,21 +259,39 @@ mod tests {
     }
 
     #[test]
-    fn echo_guard_catches_substrings_and_three_or_more_prompt_words() {
-        let prompt = "SIMOPS, PTTEP, J-tube, RFSU, HUC. Good morning everyone from Bangkok.";
-        // Direct substring of prompt -> echo.
-        assert!(is_prompt_echo("SIMOPS, PTTEP, J-tube", prompt));
-        assert!(is_prompt_echo("Good morning everyone", prompt));
-        // 3+ words all from prompt (reordered) -> echo.
-        assert!(is_prompt_echo("HUC RFSU PTTEP SIMOPS", prompt));
-        // Normal speech with new words -> NOT echo.
+    fn echo_guard_drops_prompt_read_back_and_keeps_real_repeats() {
+        let prev = "We start the hook-up next week.";
+        let prompt = format!("SIMOPS, PTTEP, J-tube, RFSU, HUC. {prev}");
+        // The term list read back.
+        assert!(is_prompt_echo("SIMOPS, PTTEP, J-tube", &prompt, prev));
+        assert!(is_prompt_echo("HUC, RFSU, PTTEP.", &prompt, prev));
+        // The previous line repeated word for word.
+        assert!(is_prompt_echo(
+            "We start the hook-up next week",
+            &prompt,
+            prev
+        ));
+        // A long run copied from the prompt.
+        assert!(is_prompt_echo(
+            "HUC. We start the hook-up next week.",
+            &prompt,
+            prev
+        ));
+        // Real speech that repeats part of the previous line, or says pack terms, stays.
+        assert!(!is_prompt_echo("next week", &prompt, prev));
+        assert!(!is_prompt_echo(
+            "start the hook-up next week",
+            &prompt,
+            prev
+        ));
+        assert!(!is_prompt_echo("SIMOPS", &prompt, prev));
+        assert!(!is_prompt_echo("HUC RFSU PTTEP SIMOPS", &prompt, prev));
         assert!(!is_prompt_echo(
             "PTTEP approved the SIMOPS plan for next week.",
-            prompt
+            &prompt,
+            prev
         ));
-        // 2 words not a contiguous substring -> NOT echo.
-        assert!(!is_prompt_echo("HUC SIMOPS", prompt));
-        // Empty prompt -> never echo.
-        assert!(!is_prompt_echo("SIMOPS, PTTEP", ""));
+        // No prompt, no echo.
+        assert!(!is_prompt_echo("SIMOPS, PTTEP, HUC", "", ""));
     }
 }

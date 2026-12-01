@@ -12,11 +12,163 @@ use crate::glossary::{parse_csv, to_csv, GlossaryEntry, TERM_MAX};
 
 /// Registered built-in packs: `(slug, display_name, csv_source)`.
 /// Keep the literal `packs/<slug>.csv` path in each `include_str!` (checked by JS tests).
-pub const PACKS: &[(&str, &str, &str)] = &[(
-    "epci-offshore",
-    "EPCI offshore oil and gas",
-    include_str!("../packs/epci-offshore.csv"),
-)];
+pub const PACKS: &[(&str, &str, &str)] = &[
+    (
+        "epci-offshore",
+        "EPCI offshore oil and gas",
+        include_str!("../packs/epci-offshore.csv"),
+    ),
+    (
+        "lng-gas",
+        "LNG and gas processing",
+        include_str!("../packs/lng-gas.csv"),
+    ),
+    (
+        "refining-petrochem",
+        "Refining and petrochemicals",
+        include_str!("../packs/refining-petrochem.csv"),
+    ),
+    (
+        "mining",
+        "Mining and minerals processing",
+        include_str!("../packs/mining.csv"),
+    ),
+    (
+        "power-grid",
+        "Power generation, transmission and distribution",
+        include_str!("../packs/power-grid.csv"),
+    ),
+    (
+        "renewables",
+        "Renewable energy and storage",
+        include_str!("../packs/renewables.csv"),
+    ),
+    (
+        "construction",
+        "Building and civil construction",
+        include_str!("../packs/construction.csv"),
+    ),
+    (
+        "maritime-ports",
+        "Shipping, shipbuilding and ports",
+        include_str!("../packs/maritime-ports.csv"),
+    ),
+    (
+        "logistics",
+        "Logistics, freight and supply chain",
+        include_str!("../packs/logistics.csv"),
+    ),
+    (
+        "aviation",
+        "Aviation, airlines and airports",
+        include_str!("../packs/aviation.csv"),
+    ),
+    (
+        "rail-transit",
+        "Rail and urban transit",
+        include_str!("../packs/rail-transit.csv"),
+    ),
+    (
+        "automotive-ev",
+        "Automotive and EV manufacturing",
+        include_str!("../packs/automotive-ev.csv"),
+    ),
+    (
+        "semiconductors",
+        "Semiconductors and electronics manufacturing",
+        include_str!("../packs/semiconductors.csv"),
+    ),
+    (
+        "manufacturing",
+        "Factory operations, lean and automation",
+        include_str!("../packs/manufacturing.csv"),
+    ),
+    (
+        "plantation-agri",
+        "Palm oil, plantations and agriculture",
+        include_str!("../packs/plantation-agri.csv"),
+    ),
+    (
+        "food-beverage",
+        "Food and beverage processing",
+        include_str!("../packs/food-beverage.csv"),
+    ),
+    (
+        "textiles-garments",
+        "Textiles, garments and footwear",
+        include_str!("../packs/textiles-garments.csv"),
+    ),
+    (
+        "pharma",
+        "Pharmaceuticals and life sciences",
+        include_str!("../packs/pharma.csv"),
+    ),
+    (
+        "healthcare",
+        "Hospitals and clinical care",
+        include_str!("../packs/healthcare.csv"),
+    ),
+    (
+        "banking",
+        "Banking and Islamic finance",
+        include_str!("../packs/banking.csv"),
+    ),
+    (
+        "insurance",
+        "Insurance and takaful",
+        include_str!("../packs/insurance.csv"),
+    ),
+    (
+        "fintech-payments",
+        "Fintech and digital payments",
+        include_str!("../packs/fintech-payments.csv"),
+    ),
+    (
+        "telecom",
+        "Telecommunications",
+        include_str!("../packs/telecom.csv"),
+    ),
+    (
+        "software-it",
+        "Software, cloud and IT services",
+        include_str!("../packs/software-it.csv"),
+    ),
+    (
+        "cybersecurity",
+        "Cybersecurity",
+        include_str!("../packs/cybersecurity.csv"),
+    ),
+    (
+        "legal-compliance",
+        "Legal, contracts and compliance",
+        include_str!("../packs/legal-compliance.csv"),
+    ),
+    (
+        "public-procurement",
+        "Government and public procurement",
+        include_str!("../packs/public-procurement.csv"),
+    ),
+    (
+        "education",
+        "Education and training",
+        include_str!("../packs/education.csv"),
+    ),
+    (
+        "real-estate",
+        "Real estate and property development",
+        include_str!("../packs/real-estate.csv"),
+    ),
+    (
+        "retail-ecommerce",
+        "Retail and e-commerce",
+        include_str!("../packs/retail-ecommerce.csv"),
+    ),
+    (
+        "tourism-hospitality",
+        "Tourism and hospitality",
+        include_str!("../packs/tourism-hospitality.csv"),
+    ),
+];
 
 pub fn is_registered(slug: &str) -> bool {
     PACKS.iter().any(|(s, _, _)| *s == slug)
@@ -234,7 +386,7 @@ mod tests {
         assert!(is_valid_field("epci-offshore"));
         assert!(!is_valid_field("unknown-pack"));
         let list = store.list();
-        assert_eq!(list.len(), 1);
+        assert_eq!(list.len(), 31);
         assert_eq!(list[0]["slug"], "epci-offshore");
         assert_eq!(list[0]["name"], "EPCI offshore oil and gas");
         assert!(list[0]["terms"].as_u64().unwrap() >= 60);

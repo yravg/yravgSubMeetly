@@ -806,7 +806,7 @@ impl App {
         let language = effective_lang.as_deref();
         let field = self.resolve_draft_field(q);
         let pack_entries = self.packs.entries(&field);
-        let speech_prompt = {
+        let (speech_prompt, prompt_prev) = {
             let mut ctx = self.session_ctx.lock().unwrap_or_else(|e| e.into_inner());
             ctx.sync_session(session);
             let prev = q
@@ -818,14 +818,15 @@ impl App {
                 .as_deref()
                 .map(|entries| entries.iter().map(|e| e.term.clone()).collect())
                 .unwrap_or_default();
-            crate::speech_prompt::build_prompt(
+            let prompt = crate::speech_prompt::build_prompt(
                 prev,
                 &pack_terms,
                 &ctx.heard_terms,
                 language.or(Some(requested_lang.as_str())),
                 crate::speech_prompt::MAX_PROMPT_CHARS,
                 None,
-            )
+            );
+            (prompt, prev.unwrap_or_default().to_string())
         };
         let prompt_arg = (!speech_prompt.is_empty()).then_some(speech_prompt.as_str());
         // The person's cloud speech service, when on, hears a final line first (within 3 s); on any
@@ -869,7 +870,7 @@ impl App {
         let asr_ms = ms();
         let source = collapse_repeats(&source);
         let had_speech = draft_source_ok(&source, pcm.len())
-            && !crate::speech_prompt::is_prompt_echo(&source, &speech_prompt);
+            && !crate::speech_prompt::is_prompt_echo(&source, &speech_prompt, &prompt_prev);
         self.lang_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2761,13 +2762,14 @@ impl App {
 const LANG_LOCK_GAP: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Pure session language lock for `/draft` when spoken language is `"auto"`:
-/// locks the first detected language on a window with speech, and unlocks after >30 s
-/// without speech or when the `session` query value changes. Fixed spoken languages
-/// never lock or re-detect.
+/// locks once two windows with speech in a row detect the same language (one noisy first window
+/// must not hold a whole meeting in the wrong language), and unlocks after >30 s without speech or
+/// when the `session` query value changes. Fixed spoken languages never lock or re-detect.
 #[derive(Default)]
 struct LangLock {
     session: Option<String>,
     locked: Option<String>,
+    candidate: Option<String>,
     last_speech: Option<std::time::Instant>,
 }
 
@@ -2784,10 +2786,12 @@ impl LangLock {
         if self.session.as_deref() != session {
             self.session = session.map(str::to_string);
             self.locked = None;
+            self.candidate = None;
             self.last_speech = None;
         } else if let Some(last) = self.last_speech {
             if now.saturating_duration_since(last) > LANG_LOCK_GAP {
                 self.locked = None;
+                self.candidate = None;
             }
         }
         self.locked.clone()
@@ -2807,18 +2811,24 @@ impl LangLock {
         if self.session.as_deref() != session {
             self.session = session.map(str::to_string);
             self.locked = None;
+            self.candidate = None;
             self.last_speech = None;
         }
         if had_speech {
             self.last_speech = Some(now);
             if self.locked.is_none() {
                 if let Some(lang) = detected.filter(|l| !l.is_empty() && *l != "auto") {
-                    self.locked = Some(lang.to_string());
+                    if self.candidate.as_deref() == Some(lang) {
+                        self.locked = Some(lang.to_string());
+                    } else {
+                        self.candidate = Some(lang.to_string());
+                    }
                 }
             }
         } else if let Some(last) = self.last_speech {
             if now.saturating_duration_since(last) > LANG_LOCK_GAP {
                 self.locked = None;
+                self.candidate = None;
             }
         }
     }
@@ -3661,8 +3671,14 @@ mod tests {
         lock.observe("auto", Some("m1"), false, Some("en"), s(0));
         assert_eq!(lock.effective_lang("auto", Some("m1"), s(2)), None);
 
-        // First window with speech locks detected language.
+        // One window with speech is not enough; a different language resets the count;
+        // two windows in a row that agree lock it.
         lock.observe("auto", Some("m1"), true, Some("id"), s(2));
+        assert_eq!(lock.effective_lang("auto", Some("m1"), s(3)), None);
+        lock.observe("auto", Some("m1"), true, Some("ms"), s(3));
+        lock.observe("auto", Some("m1"), true, Some("id"), s(4));
+        assert_eq!(lock.effective_lang("auto", Some("m1"), s(5)), None);
+        lock.observe("auto", Some("m1"), true, Some("id"), s(5));
         assert_eq!(
             lock.effective_lang("auto", Some("m1"), s(10)),
             Some("id".to_string())
@@ -3683,6 +3699,7 @@ mod tests {
         // Gap > 30 s without speech unlocks.
         assert_eq!(lock.effective_lang("auto", Some("m1"), s(63)), None);
         lock.observe("auto", Some("m1"), true, Some("ms"), s(63));
+        lock.observe("auto", Some("m1"), true, Some("ms"), s(64));
         assert_eq!(
             lock.effective_lang("auto", Some("m1"), s(65)),
             Some("ms".to_string())

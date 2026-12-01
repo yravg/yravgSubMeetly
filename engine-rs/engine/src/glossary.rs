@@ -190,7 +190,7 @@ pub fn apply_glossary(
         };
     }
     // Rust's sort is stable, matching JS Array.prototype.sort on equal lengths.
-    variants.sort_by(|a, b| b.key_utf16_len.cmp(&a.key_utf16_len));
+    variants.sort_by_key(|v| std::cmp::Reverse(v.key_utf16_len));
 
     let mut out = String::with_capacity(text.len());
     let mut out_utf16 = 0usize;
