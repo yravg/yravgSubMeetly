@@ -569,9 +569,13 @@ impl CandleAsr {
                     .map_err(|e| anyhow!("{e}"))?
                     .get_ids()
                     .to_vec();
-                let mut prefix = Vec::with_capacity(ids.len().min(crate::speech_prompt::MAX_PROMPT_TOKENS) + 1);
+                let mut prefix =
+                    Vec::with_capacity(ids.len().min(crate::speech_prompt::MAX_PROMPT_TOKENS) + 1);
                 prefix.push(sop);
-                prefix.extend(ids.into_iter().take(crate::speech_prompt::MAX_PROMPT_TOKENS));
+                prefix.extend(
+                    ids.into_iter()
+                        .take(crate::speech_prompt::MAX_PROMPT_TOKENS),
+                );
                 prefix
             }
             _ => Vec::new(),

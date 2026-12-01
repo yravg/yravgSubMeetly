@@ -132,10 +132,7 @@ impl PackStore {
         let (merged, _) = merge_pack(builtin, &overlay);
         for entry in &merged {
             if entry.term.to_lowercase() != term_key
-                && entry
-                    .heard
-                    .iter()
-                    .any(|h| h.to_lowercase() == heard_key)
+                && entry.heard.iter().any(|h| h.to_lowercase() == heard_key)
             {
                 return Err(format!(
                     "heard-as \"{heard}\" already belongs to {}",
@@ -149,11 +146,7 @@ impl PackStore {
             .iter_mut()
             .find(|e| e.term.to_lowercase() == term_key)
         {
-            if !existing
-                .heard
-                .iter()
-                .any(|h| h.to_lowercase() == heard_key)
-            {
+            if !existing.heard.iter().any(|h| h.to_lowercase() == heard_key) {
                 existing.heard.push(heard.to_string());
             }
         } else if let Some(base) = parse_csv(builtin)
@@ -260,7 +253,9 @@ mod tests {
         assert!(store
             .add_heard("epci-offshore", "SIMOPS", &"a".repeat(81))
             .is_err());
-        assert!(store.add_heard("epci-offshore", "SIMOPS", "simops").is_err());
+        assert!(store
+            .add_heard("epci-offshore", "SIMOPS", "simops")
+            .is_err());
 
         // Add a new heard form to an existing built-in term (preserves built-in heard forms).
         let n = store

@@ -794,7 +794,10 @@ impl App {
             ));
         }
         let requested_lang = spoken_lang(q.get("language").map(String::as_str).or(Some(src)));
-        let session = q.get("session").map(String::as_str).filter(|s| !s.is_empty());
+        let session = q
+            .get("session")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty());
         let effective_lang = self
             .lang_lock
             .lock()
@@ -969,7 +972,8 @@ impl App {
             DraftMt::WhisperEnglish => {
                 // No ready translation model: Whisper's own translate task gives English.
                 let mt_start = std::time::Instant::now();
-                let translation = clean_translation(&self.ml.text(&pcm, language, Task::Translate)?);
+                let translation =
+                    clean_translation(&self.ml.text(&pcm, language, Task::Translate)?);
                 let translate_ms = mt_start.elapsed().as_millis() as u64;
                 if !interim {
                     self.record_live_via(asr_via, &source, &translation, ms(), pcm.len());
@@ -1013,11 +1017,9 @@ impl App {
             .and_then(|entries| crate::translate::term_hints_line(&source, entries, tgt));
         let (translation, translate_model, translate_via) = if accurate {
             let model_id = self.ml.translate_id().unwrap_or_default();
-            let t = self
-                .ml
-                .with_translator(|mt| {
-                    mt.translate_with_hints(&source, src, tgt, false, hints.as_deref())
-                })?;
+            let t = self.ml.with_translator(|mt| {
+                mt.translate_with_hints(&source, src, tgt, false, hints.as_deref())
+            })?;
             (t, model_id, "llm")
         } else {
             self.ml
@@ -2236,9 +2238,16 @@ impl App {
                 json!({ "error": "body needs theme and/or reskin" }),
             );
         };
-        if !["theme", "reskin", "captionSurface", "srcLang", "tgtLang", "field"]
-            .iter()
-            .any(|k| patch.contains_key(*k))
+        if ![
+            "theme",
+            "reskin",
+            "captionSurface",
+            "srcLang",
+            "tgtLang",
+            "field",
+        ]
+        .iter()
+        .any(|k| patch.contains_key(*k))
         {
             return self.json_response(
                 request,
@@ -2872,8 +2881,13 @@ fn apply_draft_translation_pack(
     let Some(entries) = entries else {
         return translation.to_string();
     };
-    crate::glossary::apply_glossary(translation, entries, crate::glossary::Mode::Translation, tgt)
-        .text
+    crate::glossary::apply_glossary(
+        translation,
+        entries,
+        crate::glossary::Mode::Translation,
+        tgt,
+    )
+    .text
 }
 
 /// A language code for the shared UI prefs: letters, digits, `-`, `_`, 1..=12 chars;
@@ -3043,7 +3057,8 @@ fn squeeze_repeats<T: PartialEq + Clone>(items: &[T], max_len: usize, min_reps: 
         for len in 1..=max_len.min((items.len() - i) / min_reps) {
             let unit = &items[i..i + len];
             let mut n = 1;
-            while i + (n + 1) * len <= items.len() && &items[i + n * len..i + (n + 1) * len] == unit {
+            while i + (n + 1) * len <= items.len() && &items[i + n * len..i + (n + 1) * len] == unit
+            {
                 n += 1;
             }
             if n >= min_reps {
@@ -3092,7 +3107,10 @@ fn clean_translation(text: &str) -> String {
         "<think>",
         "i need to translate",
     ];
-    if META.iter().any(|m| lower.starts_with(m) || (lower.contains(m) && lower.contains("translat"))) {
+    if META
+        .iter()
+        .any(|m| lower.starts_with(m) || (lower.contains(m) && lower.contains("translat")))
+    {
         return String::new();
     }
     collapse_repeats(t)
@@ -3459,7 +3477,10 @@ mod tests {
             collapse_repeats("What is that? What is that? What is that? What is that? How are you"),
             "What is that? What is that? How are you"
         );
-        assert_eq!(collapse_repeats("うっ…うっ…うっ…うっ…うっ…うっ…と言った"), "うっ…うっ…と言った");
+        assert_eq!(
+            collapse_repeats("うっ…うっ…うっ…うっ…うっ…うっ…と言った"),
+            "うっ…うっ…と言った"
+        );
     }
 
     #[test]
@@ -3483,8 +3504,14 @@ mod tests {
             clean_translation("Okay, let's see. The user's message is in Chinese, and they want it translated into English."),
             ""
         );
-        assert_eq!(clean_translation("<think>\nhmm\n</think>\n\nGood morning."), "Good morning.");
-        assert_eq!(clean_translation("The user interface is ready."), "The user interface is ready.");
+        assert_eq!(
+            clean_translation("<think>\nhmm\n</think>\n\nGood morning."),
+            "Good morning."
+        );
+        assert_eq!(
+            clean_translation("The user interface is ready."),
+            "The user interface is ready."
+        );
     }
 
     #[test]

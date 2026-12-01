@@ -233,9 +233,18 @@ mod tests {
         assert_eq!(trim_prev_line(&long_th, Some("th")).chars().count(), 100);
         // Script auto-detected even when lang is None or "auto".
         assert_eq!(trim_prev_line(&long_th, None).chars().count(), 100);
-        assert_eq!(trim_prev_line(&"ລ".repeat(150), Some("lo")).chars().count(), 100);
-        assert_eq!(trim_prev_line(&"ក".repeat(150), Some("km")).chars().count(), 100);
-        assert_eq!(trim_prev_line(&"မ".repeat(150), Some("my")).chars().count(), 100);
+        assert_eq!(
+            trim_prev_line(&"ລ".repeat(150), Some("lo")).chars().count(),
+            100
+        );
+        assert_eq!(
+            trim_prev_line(&"ក".repeat(150), Some("km")).chars().count(),
+            100
+        );
+        assert_eq!(
+            trim_prev_line(&"မ".repeat(150), Some("my")).chars().count(),
+            100
+        );
     }
 
     #[test]

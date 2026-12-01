@@ -160,9 +160,9 @@ fn register_note(tgt: &str) -> Option<&'static str> {
         "ms" => Some("Use standard Malaysian Malay (Bahasa Melayu), not Indonesian."),
         "th" => Some("Use polite, neutral business Thai."),
         "vi" => Some("Use natural business Vietnamese with full diacritics."),
-        "tl" => {
-            Some("Use Filipino as spoken in Philippine offices; technical terms may stay in English.")
-        }
+        "tl" => Some(
+            "Use Filipino as spoken in Philippine offices; technical terms may stay in English.",
+        ),
         "km" => Some("Write standard Khmer."),
         "lo" => Some("Write standard Lao."),
         "my" => Some("Write Burmese in Unicode Myanmar script, not Zawgyi."),
@@ -206,7 +206,9 @@ fn char_matches_script(c: char, tgt: &str) -> Option<bool> {
         "th" => matches!(c, '\u{0E00}'..='\u{0E7F}'),
         "lo" => matches!(c, '\u{0E80}'..='\u{0EFF}'),
         "km" => matches!(c, '\u{1780}'..='\u{17FF}' | '\u{19E0}'..='\u{19FF}'),
-        "my" => matches!(c, '\u{1000}'..='\u{109F}' | '\u{A9E0}'..='\u{A9FF}' | '\u{AA60}'..='\u{AA7F}'),
+        "my" => {
+            matches!(c, '\u{1000}'..='\u{109F}' | '\u{A9E0}'..='\u{A9FF}' | '\u{AA60}'..='\u{AA7F}')
+        }
         "ta" => matches!(c, '\u{0B80}'..='\u{0BFF}'),
         "zh" => is_han(c),
         "ja" => is_han(c) || is_kana(c),
@@ -917,7 +919,11 @@ mod tests {
         .unwrap();
         assert_eq!(out, "สวัสดี");
         assert_eq!(calls.len(), 2);
-        assert!(calls[1].ends_with("Write only in Thai script."), "{}", calls[1]);
+        assert!(
+            calls[1].ends_with("Write only in Thai script."),
+            "{}",
+            calls[1]
+        );
 
         // Fails first, retry also fails -> keep first.
         let mut calls = 0;
@@ -956,11 +962,14 @@ mod tests {
             },
         ];
         // No matching terms -> None.
-        assert_eq!(term_hints_line("Good morning everyone.", &entries, "id"), None);
+        assert_eq!(
+            term_hints_line("Good morning everyone.", &entries, "id"),
+            None
+        );
 
         // Keep-only + target-language translation form.
-        let hint = term_hints_line("PTTEP approved SIMOPS at the wellhead.", &entries, "id")
-            .unwrap();
+        let hint =
+            term_hints_line("PTTEP approved SIMOPS at the wellhead.", &entries, "id").unwrap();
         assert_eq!(
             hint,
             "Keep these terms exactly as written: SIMOPS, PTTEP. Translate wellhead as kepala sumur."

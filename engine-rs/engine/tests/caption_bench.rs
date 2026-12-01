@@ -298,7 +298,11 @@ fn speech_prompt_latency_bench() {
             }
         }
     }
-    assert!(windows.len() >= 10, "need >= 10 windows, got {}", windows.len());
+    assert!(
+        windows.len() >= 10,
+        "need >= 10 windows, got {}",
+        windows.len()
+    );
     let windows = &windows[..12.min(windows.len())];
 
     // 40-term EPCI prompt.

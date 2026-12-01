@@ -145,7 +145,12 @@ struct Variant {
 
 /// One-pass, longest-first, case-insensitive replacement with Unicode word boundaries
 /// (no boundaries for Han, kana, Thai, Lao, Khmer or Myanmar terms).
-pub fn apply_glossary(text: &str, entries: &[GlossaryEntry], mode: Mode, lang: &str) -> ApplyResult {
+pub fn apply_glossary(
+    text: &str,
+    entries: &[GlossaryEntry],
+    mode: Mode,
+    lang: &str,
+) -> ApplyResult {
     if entries.is_empty() || text.is_empty() {
         return ApplyResult {
             text: text.to_string(),
@@ -159,7 +164,8 @@ pub fn apply_glossary(text: &str, entries: &[GlossaryEntry], mode: Mode, lang: &
             Mode::Translation => translation_for(&entry.translation, lang).unwrap_or(&entry.term),
             Mode::Source => &entry.term,
         };
-        let all = std::iter::once(entry.term.as_str()).chain(entry.heard.iter().map(String::as_str));
+        let all =
+            std::iter::once(entry.term.as_str()).chain(entry.heard.iter().map(String::as_str));
         for v in all {
             if v.is_empty() {
                 continue;
@@ -328,7 +334,14 @@ fn csv_rows(text: &str) -> Vec<RawRow> {
                 i += 1;
             }
             if !cell.is_empty() || !row.is_empty() || was_quoted {
-                end_row(&mut out, &mut row, &mut cell, &mut was_quoted, &mut start, line);
+                end_row(
+                    &mut out,
+                    &mut row,
+                    &mut cell,
+                    &mut was_quoted,
+                    &mut start,
+                    line,
+                );
             }
             line += 1;
             start = line;
@@ -344,7 +357,14 @@ fn csv_rows(text: &str) -> Vec<RawRow> {
             open: true,
         });
     } else if !cell.is_empty() || !row.is_empty() {
-        end_row(&mut out, &mut row, &mut cell, &mut was_quoted, &mut start, line);
+        end_row(
+            &mut out,
+            &mut row,
+            &mut cell,
+            &mut was_quoted,
+            &mut start,
+            line,
+        );
     }
     out
 }
@@ -492,9 +512,7 @@ mod tests {
         assert!(r.errors[0].msg.contains("term"));
         assert_eq!(r.errors[1].msg, "unclosed quote");
 
-        let many_csv: String = (0..GLOSSARY_MAX + 5)
-            .map(|i| format!("T{i},,\n"))
-            .collect();
+        let many_csv: String = (0..GLOSSARY_MAX + 5).map(|i| format!("T{i},,\n")).collect();
         let many = parse_csv(&many_csv);
         assert_eq!(many.entries.len(), GLOSSARY_MAX);
         assert!(many.errors.last().unwrap().msg.contains("limit"));
@@ -526,7 +544,11 @@ mod tests {
         }
         let raw = include_str!("../tests/data/glossary-golden.json");
         let cases: Vec<GoldenCase> = serde_json::from_str(raw).expect("valid golden json");
-        assert!(cases.len() >= 40, "expected >= 40 golden cases, got {}", cases.len());
+        assert!(
+            cases.len() >= 40,
+            "expected >= 40 golden cases, got {}",
+            cases.len()
+        );
         for c in cases {
             let mode = match c.mode.as_str() {
                 "translation" => Mode::Translation,

@@ -522,14 +522,16 @@ impl Ml {
             }
         }
         let model_id = self.translate_id().unwrap_or_default();
-        let out = self.with_translator(|mt| mt.translate_with_hints(text, src, tgt, true, hints))?;
+        let out =
+            self.with_translator(|mt| mt.translate_with_hints(text, src, tgt, true, hints))?;
         Ok((out, model_id, "llm"))
     }
 
     /// Fast (caption) translation: the OPUS-MT model of the pair when it is downloaded,
     /// else the translation LLM.
     pub fn translate_fast(&self, text: &str, src: &str, tgt: &str) -> Result<String> {
-        self.translate_fast_with_via(text, src, tgt).map(|(t, _, _)| t)
+        self.translate_fast_with_via(text, src, tgt)
+            .map(|(t, _, _)| t)
     }
 
     pub fn segments(
