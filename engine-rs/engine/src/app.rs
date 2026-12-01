@@ -32,7 +32,7 @@ use crate::notes::{
 };
 use crate::protocol::{AskReply, Request, Response};
 use crate::state::{now_epoch_secs, now_utc_iso};
-use crate::translate::norm_lang;
+use crate::translate::{norm_lang, spoken_lang};
 use crate::whisper::Task;
 
 const ENGINE_MODES: [&str; 3] = ["fast", "balanced", "accurate"];
@@ -53,8 +53,9 @@ const UI_RESKINS: [&str; 12] = [
     "modern",
 ];
 const UI_SURFACES: [&str; 3] = ["overlay", "island", "both"];
-const TARGET_LANGS: [&str; 11] = [
-    "en", "zh", "de", "fr", "es", "ru", "it", "id", "vi", "ja", "ko",
+const TARGET_LANGS: [&str; 20] = [
+    "en", "zh", "de", "fr", "es", "ru", "it", "pt", "id", "ms", "th", "vi", "tl", "my", "km", "lo",
+    "ta", "tet", "ja", "ko",
 ];
 /// Turns of the conversation the model sees, and the longest answer it gives.
 const ASK_HISTORY: usize = 6;
@@ -625,14 +626,14 @@ impl App {
 
     fn ml_route(&self, request: &Request, path: &str) -> anyhow::Result<Response> {
         let q = query(&request.target);
-        let language = q.get("language").cloned().unwrap_or_else(|| "auto".into());
+        let language = spoken_lang(q.get("language").map(String::as_str));
         let task = if q.get("task").map(String::as_str) == Some("translate") {
             Task::Translate
         } else {
             Task::Transcribe
         };
         let lang = |code: &str| (!code.is_empty() && code != "auto").then(|| code.to_string());
-        let src = norm_lang(q.get("src").map(String::as_str), "auto");
+        let src = spoken_lang(q.get("src").map(String::as_str));
         let tgt = target_lang(q.get("tgt").map(String::as_str));
         let accurate = self.load_engine_mode() == "accurate";
         let started = std::time::Instant::now();
@@ -780,8 +781,8 @@ impl App {
                 json!({ "source": "", "translation": "" }),
             ));
         }
-        let language = q.get("language").map(String::as_str).unwrap_or(src);
-        let language = (!language.is_empty() && language != "auto").then_some(language);
+        let language = spoken_lang(q.get("language").map(String::as_str).or(Some(src)));
+        let language = (language != "auto").then_some(language.as_str());
         // The person's cloud speech service, when on, hears a final line first (within 3 s); on any
         // failure this device hears it in the same request and `asrError` says why. Interims stay here.
         let cloud = if interim {
@@ -3212,5 +3213,20 @@ mod tests {
         );
         assert_eq!(clean_translation("<think>\nhmm\n</think>\n\nGood morning."), "Good morning.");
         assert_eq!(clean_translation("The user interface is ready."), "The user interface is ready.");
+    }
+
+    #[test]
+    fn asean_languages_are_accepted_as_targets_and_ui_prefs() {
+        for code in ["th", "pt", "ms", "tl", "my", "km", "lo", "ta", "tet"] {
+            assert!(TARGET_LANGS.contains(&code), "TARGET_LANGS missing {code}");
+            assert_eq!(target_lang(Some(code)), code);
+            assert_eq!(ui_lang(&json!(code), false), Some(code.to_string()));
+            assert_eq!(ui_lang(&json!(code), true), Some(code.to_string()));
+        }
+        assert_eq!(target_lang(Some("fil")), "tl");
+        assert_eq!(target_lang(Some("fil-PH")), "tl");
+        assert_eq!(target_lang(Some("none")), "none");
+        assert_eq!(ui_lang(&json!("auto"), true), Some("auto".to_string()));
+        assert_eq!(ui_lang(&json!("auto"), false), None);
     }
 }
