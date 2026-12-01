@@ -110,3 +110,46 @@ test('CSV import ignores a leading BOM (Excel adds one) so the header row is sti
   assert.deepEqual(r.entries.map((e) => e.term), ['A']);
   assert.deepEqual(r.errors, []);
 });
+
+test('per-language translation cells pick the matching language or fall back to the term', () => {
+  const entries = [
+    { term: 'wellhead', heard: ['well head'], translation: 'id:kepala sumur|th:หัวหลุม|tet:ulun posu' },
+    { term: 'flare', heard: [], translation: 'suar' },
+  ];
+  assert.equal(applyGlossary('Check the wellhead', entries, 'translation', 'id').text, 'Check the kepala sumur');
+  assert.equal(applyGlossary('Check the wellhead', entries, 'translation', 'th').text, 'Check the หัวหลุม');
+  assert.equal(applyGlossary('Check the wellhead', entries, 'translation', 'tet').text, 'Check the ulun posu');
+  assert.equal(applyGlossary('Check the wellhead', entries, 'translation', 'vi').text, 'Check the wellhead');
+  assert.equal(applyGlossary('Check the well head', entries, 'translation', 'vi').text, 'Check the wellhead');
+  assert.equal(applyGlossary('Check the flare', entries, 'translation', 'vi').text, 'Check the suar');
+  // applyToMeeting passes each item language to applyGlossary
+  const m = {
+    locale: 'en',
+    summary: { en: 'well head ok', id: 'wellhead ok', th: 'wellhead ok' },
+    items: [{ ref: 'I-1', type: 'info', text: { en: 'well head', id: 'wellhead', th: 'wellhead', vi: 'well head' }, history: [] }],
+  };
+  const r = applyToMeeting(m, entries, { now: new Date('2026-12-02T00:00:00Z') });
+  assert.equal(r.meeting.items[0].text.en, 'wellhead');
+  assert.equal(r.meeting.items[0].text.id, 'kepala sumur');
+  assert.equal(r.meeting.items[0].text.th, 'หัวหลุม');
+  assert.equal(r.meeting.items[0].text.vi, 'wellhead');
+});
+
+test('Thai, Lao, Khmer and Myanmar terms match without word boundaries', () => {
+  assert.equal(
+    applyGlossary('เราใช้ปตทสผวันนี้', [{ term: 'PTTEP', heard: ['ปตทสผ'], translation: '' }], 'source').text,
+    'เราใช้PTTEPวันนี้',
+  );
+  assert.equal(
+    applyGlossary('ພວກເຮົາໃຊ້ລາວເທັກມື້ນີ້', [{ term: 'LaoTech', heard: ['ລາວເທັກ'], translation: '' }], 'source').text,
+    'ພວກເຮົາໃຊ້LaoTechມື້ນີ້',
+  );
+  assert.equal(
+    applyGlossary('យើងប្រើខ្មែរកូដថ្ងៃនេះ', [{ term: 'KhmerCode', heard: ['ខ្មែរកូដ'], translation: '' }], 'source').text,
+    'យើងប្រើKhmerCodeថ្ងៃនេះ',
+  );
+  assert.equal(
+    applyGlossary('ကျွန်တော်တို့မြန်မာကုဒ်သုံးတယ်', [{ term: 'MyanmarCode', heard: ['မြန်မာကုဒ်'], translation: '' }], 'source').text,
+    'ကျွန်တော်တို့MyanmarCodeသုံးတယ်',
+  );
+});

@@ -26,20 +26,38 @@ import { createRevision } from './notes-schema.js';
 export const GLOSSARY_MAX = 500;
 const TERM_MAX = 80;
 const TRANSLATION_MAX = 120;
-const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const NO_BOUNDARY = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const LANG_PART = /^([a-z]{2,3}):(.*)$/s;
 const WORD = '[\\p{L}\\p{N}_]';
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-export function applyGlossary(text, entries, mode = 'source') {
+export function translationFor(cell, lang = '') {
+  const raw = String(cell ?? '').trim();
+  if (!raw) return '';
+  const parts = raw.split('|').map((p) => p.trim());
+  if (parts.every((p) => LANG_PART.test(p))) {
+    const code = String(lang ?? '').trim().toLowerCase().split(/[-_]/)[0];
+    if (!code) return '';
+    for (const p of parts) {
+      const m = LANG_PART.exec(p);
+      if (m && m[1] === code) return m[2].trim();
+    }
+    return '';
+  }
+  return raw;
+}
+
+export function applyGlossary(text, entries, mode = 'source', lang = '') {
   const repl = new Map();
   for (const e of entries || []) {
-    const to = mode === 'translation' && e.translation ? e.translation : e.term;
+    const tr = mode === 'translation' ? translationFor(e.translation, lang) : '';
+    const to = tr || e.term;
     for (const v of [e.term, ...(e.heard || [])]) if (v && !repl.has(v.toLowerCase())) repl.set(v.toLowerCase(), to);
   }
   if (!repl.size || !text) return { text: text ?? '', marks: [] };
   const alts = [...repl.keys()].sort((a, b) => b.length - a.length)
-    .map((v) => (CJK.test(v) ? escRe(v) : `(?<!${WORD})${escRe(v)}(?!${WORD})`));
+    .map((v) => (NO_BOUNDARY.test(v) ? escRe(v) : `(?<!${WORD})${escRe(v)}(?!${WORD})`));
   const re = new RegExp(alts.join('|'), 'giu');
   let out = '';
   let last = 0;
@@ -58,9 +76,9 @@ export function applyGlossary(text, entries, mode = 'source') {
   return { text: out + text.slice(last), marks };
 }
 
-export function applyToLine(line, entries) {
+export function applyToLine(line, entries, lang = '') {
   const s = applyGlossary(line.src, entries, 'source');
-  const t = applyGlossary(line.tgt, entries, 'translation');
+  const t = applyGlossary(line.tgt, entries, 'translation', lang);
   return { src: s.text, tgt: t.text, changes: s.marks.length + t.marks.length, marks: { src: s.marks, tgt: t.marks } };
 }
 
@@ -70,7 +88,7 @@ export function applyToMeeting(meeting, entries, { now = new Date() } = {}) {
     const next = {};
     let n = 0;
     for (const [lang, t] of Object.entries(map || {})) {
-      const r = applyGlossary(t, entries, lang === meeting.locale ? 'source' : 'translation');
+      const r = applyGlossary(t, entries, lang === meeting.locale ? 'source' : 'translation', lang);
       next[lang] = r.text;
       n += r.marks.length;
     }
