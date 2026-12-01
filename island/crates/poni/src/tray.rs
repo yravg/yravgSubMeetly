@@ -2,7 +2,7 @@
 
 use crate::events::WM_APP_TRAY;
 use crate::updates::UpdateLine;
-use poni_core::capture::{lang_name, LANGS};
+use poni_core::capture::{lang_name, target_langs, LANGS};
 use poni_core::engine_link::EngineInfo;
 use poni_core::overlay::{Align, Face, Rgb, Show, Spot, BACKGROUND_PRESETS, HIDE_AFTER_PRESETS, OPACITY_PRESETS, SENTENCES_MAX, SENTENCES_MIN, SIZE_PRESETS, TEXT_PRESETS, WIDTH_PRESETS};
 use poni_core::settings::{IdleStyle, Settings, Theme};
@@ -271,7 +271,7 @@ pub fn menu_items(s: &Settings, pinned: bool, update: UpdateLine, engine: &Engin
 pub fn overlay_items(s: &Settings, paused: bool) -> Vec<MenuItem> {
     let spoken = std::iter::once("auto").chain(LANGS.iter().map(|(c, _)| *c)).map(|c| item(&lang_name(c), MenuCmd::SetSpokenLang(c), s.source_lang == c)).collect();
     let mut into = vec![item("Do not translate", MenuCmd::SetTargetLang(None), !s.translate_captions), MenuItem::Separator];
-    into.extend(LANGS.iter().map(|(c, n)| item(n, MenuCmd::SetTargetLang(Some(*c)),s.translate_captions && s.target_lang == *c)));
+    into.extend(target_langs().map(|(c, n)| item(n, MenuCmd::SetTargetLang(Some(c)), s.translate_captions && s.target_lang == c)));
     let size = s.overlay.font_size;
     vec![
         MenuItem::Sub { label: format!("Spoken language: {}", lang_name(&s.source_lang)), items: spoken },
@@ -436,7 +436,7 @@ mod tests {
         let checked: Vec<MenuCmd> = flat(&list).into_iter().filter(|c| c.2).map(|c| c.1).collect();
         assert_eq!(checked, [MenuCmd::SetSpokenLang("auto"), MenuCmd::SetTargetLang(Some("th")), MenuCmd::SetOverlayShow(Show::Both)]);
         assert_eq!(sub(&list, "Spoken language: Auto-detect").len(), LANGS.len() + 1);
-        assert_eq!(sub(&list, "Translate into: Thai").len(), LANGS.len() + 2);
+        assert_eq!(sub(&list, "Translate into: Thai").len(), target_langs().count() + 2);
         s.translate_captions = false;
         let off = flat(&overlay_items(&s, true));
         assert!(off.contains(&("Do not translate".into(), MenuCmd::SetTargetLang(None), true)));

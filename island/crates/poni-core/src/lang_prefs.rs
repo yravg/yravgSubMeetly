@@ -3,8 +3,8 @@
 //! read too. The island reads it with every poll, writes it when the person
 //! changes a language, and keeps its own settings as the offline fallback.
 
-use crate::capture::LANGS;
-use serde_json::{json, Value};
+use crate::capture::{target_langs, LANGS};
+use serde_json::Value;
 
 /// What `/ui-prefs` holds; `None` = not set (or a code this island cannot offer).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -15,7 +15,12 @@ pub struct LangPrefs {
 
 fn known(code: &str, with_auto: bool) -> Option<String> {
     let code = code.trim().to_ascii_lowercase();
-    (with_auto && code == "auto" || LANGS.iter().any(|(c, _)| *c == code)).then_some(code)
+    let ok = if with_auto {
+        code == "auto" || LANGS.iter().any(|(c, _)| *c == code)
+    } else {
+        target_langs().any(|(c, _)| c == code)
+    };
+    ok.then_some(code)
 }
 
 /// The languages in a `GET /ui-prefs` body.
@@ -79,6 +84,7 @@ impl Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn engine(src: Option<&str>, tgt: Option<&str>) -> LangPrefs {
         LangPrefs { src: src.map(Into::into), tgt: tgt.map(Into::into) }
@@ -91,6 +97,11 @@ mod tests {
         assert_eq!(parse(r#"{"prefs":{"srcLang":"xx","tgtLang":7}}"#), LangPrefs::default());
         assert_eq!(parse(r#"{"prefs":{"theme":"dark"}}"#), LangPrefs::default(), "an older engine");
         assert_eq!(parse("not json"), LangPrefs::default());
+        for code in ["ms", "tl", "my", "km", "lo", "ta", "pt"] {
+            let body = format!(r#"{{"prefs":{{"srcLang":"{code}","tgtLang":"{code}"}}}}"#);
+            assert_eq!(parse(&body), engine(Some(code), Some(code)), "ASEAN code {code} accepted in both directions");
+        }
+        assert_eq!(parse(r#"{"prefs":{"srcLang":"tet","tgtLang":"tet"}}"#), engine(None, Some("tet")), "tet is target-only");
     }
 
     #[test]

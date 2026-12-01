@@ -20,7 +20,7 @@ use crate::icons::Icon;
 use crate::pages::settings::draw_switch;
 use crate::state::AppState;
 use crate::ui::{wid, wid_n, KeyInput, PillStyle, Ui, WidgetId, PILL_GAP, PILL_SMALL};
-use poni_core::capture::{lang_name, step_lang, LANGS};
+use poni_core::capture::{lang_name, step_lang, target_langs, LANGS};
 use poni_core::geom::{palette, Color, Point, Rect};
 use poni_core::settings::Settings;
 
@@ -96,8 +96,10 @@ pub struct QuickUi {
 
 /// The codes a list offers, in order.
 pub fn codes(w: Which) -> Vec<&'static str> {
-    let auto = (w == Which::Spoken).then_some("auto");
-    auto.into_iter().chain(LANGS.iter().map(|(c, _)| *c)).collect()
+    match w {
+        Which::Spoken => std::iter::once("auto").chain(LANGS.iter().map(|(c, _)| *c)).collect(),
+        Which::Into => target_langs().map(|(c, _)| c).collect(),
+    }
 }
 
 fn current(s: &Settings, w: Which) -> &str {
@@ -559,11 +561,13 @@ mod tests {
     }
 
     #[test]
-    fn the_lists_offer_twelve_languages_and_spoken_also_auto() {
-        assert_eq!(codes(Which::Into).len(), 12);
-        assert_eq!(codes(Which::Spoken).len(), 13);
+    fn the_lists_offer_all_languages_and_spoken_also_auto() {
+        assert_eq!(codes(Which::Into).len(), target_langs().count());
+        assert_eq!(codes(Which::Spoken).len(), LANGS.len() + 1);
         assert_eq!(codes(Which::Spoken)[0], "auto");
         assert_eq!(codes(Which::Into)[0], "en");
+        assert!(codes(Which::Into).contains(&"tet"));
+        assert!(!codes(Which::Spoken).contains(&"tet"));
     }
 
     #[test]
@@ -646,7 +650,7 @@ mod tests {
         assert!(apply(&mut st, Act::Toggle(Ctl::Translate)) && !st.translate_captions);
         assert!(apply(&mut st, Act::Toggle(Ctl::Refine)) && !st.refine_captions);
         assert!(apply(&mut st, Act::Step(Which::Spoken, -1)));
-        assert_eq!(st.source_lang, "vi", "auto steps back to the last language");
+        assert_eq!(st.source_lang, "pt", "auto steps back to the last language");
         assert!(apply(&mut st, Act::Step(Which::Into, 1)));
         assert_eq!(st.target_lang, "id");
         assert!(apply(&mut st, Act::Pick(Which::Into, "ja")));

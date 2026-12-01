@@ -12,7 +12,7 @@ pub const WINDOW_S: usize = 4;
 pub const SILENCE_RMS: f32 = 0.003;
 
 /// Languages the pickers offer, as (engine code, name). Spoken language also offers `auto`.
-pub const LANGS: [(&str, &str); 12] = [
+pub const LANGS: [(&str, &str); 19] = [
     ("en", "English"),
     ("id", "Indonesian"),
     ("zh", "Chinese"),
@@ -25,24 +25,42 @@ pub const LANGS: [(&str, &str); 12] = [
     ("ru", "Russian"),
     ("ar", "Arabic"),
     ("vi", "Vietnamese"),
+    ("ms", "Malay"),
+    ("tl", "Filipino"),
+    ("my", "Burmese"),
+    ("km", "Khmer"),
+    ("lo", "Lao"),
+    ("ta", "Tamil"),
+    ("pt", "Portuguese"),
 ];
+
+/// Languages offered only under "Translate into" (no speech model knows them).
+pub const TARGET_ONLY_LANGS: [(&str, &str); 1] = [("tet", "Tetum")];
+
+/// All languages offered under "Translate into" (`LANGS` plus [`TARGET_ONLY_LANGS`]).
+pub fn target_langs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    LANGS.iter().chain(TARGET_ONLY_LANGS.iter()).copied()
+}
 
 /// The name of a language code (`auto` = "Auto-detect"; unknown codes show as is).
 pub fn lang_name(code: &str) -> String {
     if code == "auto" {
         return "Auto-detect".into();
     }
-    LANGS.iter().find(|(c, _)| *c == code).map_or_else(|| code.to_string(), |(_, n)| n.to_string())
+    target_langs().find(|(c, _)| *c == code).map_or_else(|| code.to_string(), |(_, n)| n.to_string())
 }
 
-/// The code `step` places after `code` in `LANGS` (wraps, either way); `with_auto` puts `auto`
-/// first in the cycle. A code not in the list counts as the position before the first.
+/// The code `step` places after `code` (wraps, either way): `with_auto` cycles `auto` + `LANGS`
+/// (spoken languages); without `with_auto` cycles [`target_langs`] (Translate into). A code not in
+/// the list counts as the position before the first.
 pub fn step_lang(code: &str, step: i32, with_auto: bool) -> &'static str {
     let mut all: Vec<&'static str> = Vec::new();
     if with_auto {
         all.push("auto");
+        all.extend(LANGS.iter().map(|(c, _)| *c));
+    } else {
+        all.extend(target_langs().map(|(c, _)| c));
     }
-    all.extend(LANGS.iter().map(|(c, _)| *c));
     let at = all.iter().position(|c| *c == code).map_or(-1, |i| i as i32);
     all[(at + step).rem_euclid(all.len() as i32) as usize]
 }
@@ -1021,15 +1039,25 @@ mod tests {
     fn languages_cycle_and_have_names() {
         assert_eq!(step_lang("auto", 1, true), "en");
         assert_eq!(step_lang("en", 1, true), "id");
-        assert_eq!(step_lang("vi", 1, true), "auto");
-        assert_eq!(step_lang("vi", 1, false), "en");
+        assert_eq!(step_lang("pt", 1, true), "auto");
+        assert_eq!(step_lang("pt", 1, false), "tet");
+        assert_eq!(step_lang("tet", 1, false), "en");
         assert_eq!(step_lang("xx", 1, false), "en");
-        assert_eq!(step_lang("auto", -1, true), "vi");
-        assert_eq!(step_lang("en", -1, false), "vi");
+        assert_eq!(step_lang("auto", -1, true), "pt");
+        assert_eq!(step_lang("en", -1, false), "tet");
         assert_eq!(step_lang("en", -1, true), "auto");
         assert_eq!(lang_name("ja"), "Japanese");
+        assert_eq!(lang_name("ms"), "Malay");
+        assert_eq!(lang_name("tl"), "Filipino");
+        assert_eq!(lang_name("my"), "Burmese");
+        assert_eq!(lang_name("km"), "Khmer");
+        assert_eq!(lang_name("lo"), "Lao");
+        assert_eq!(lang_name("ta"), "Tamil");
+        assert_eq!(lang_name("pt"), "Portuguese");
+        assert_eq!(lang_name("tet"), "Tetum");
         assert_eq!(lang_name("auto"), "Auto-detect");
         assert_eq!(lang_name("xx"), "xx");
+        assert!(!LANGS.iter().any(|(c, _)| *c == "tet"), "tet is translate-into only");
     }
 
     #[test]
