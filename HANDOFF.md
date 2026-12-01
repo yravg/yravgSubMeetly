@@ -596,3 +596,13 @@ Fitur besar; status per langkah ada di `docs/handoff/pill-meetings.md`, rencana 
 - Aa strip has a Refine switch; with six chips it falls back to compact labels ("Auto", "EN") when the pill is narrow. Not seen on screen.
 - `.gitignore` + `test/no-recorded-data.test.mjs`: only demo media is tracked; anything recorded goes to `local/`.
 - EPCI industry packs: run under mattpo; state in `docs/handoff/industry-packs.md`. Pushed to main as c24ddce.
+
+## Island 1.5.2: overlay Aa, Minutes delete, caption autosave, Fast-mode Live line (2026-12-01)
+
+- Installed on the laptop: **1.5.2** (`island/dist/Kasi-Setup-1.5.2.exe`, 40.8 MB), built from the uncommitted tree on `fix/caption-backlog` (other sessions' edits are in it too; nothing committed).
+- Overlay (Windows): strip buttons `[EN → TH ▾] [Aa] [✕]`; Aa menu = `tray::overlay_look_items`; new `OverlaySettings` fields `face`, `bold`, `shadow`, `align`, `width_pct`, `translation_first`, `hide_after_s` (serde defaults keep the old look); Alt+Shift+O (`HOTKEY_OVERLAY`, registered only while captions run); Live tab "Overlay on/off" and "Autosave on/off" pills. Mac overlay reads only `width_pct`.
+- Minutes: Delete -> Confirm delete / Keep in the record head; `DELETE /notes/<id>` via `HelperService::delete`.
+- `Settings::autosave_captions` (default true): off, `end_session` drops the lines (Windows and Mac).
+- Engine: `/translate?live=1` records the Live line (Fast latency used to leave the Live page on a stale line with no original); `collapse_repeats` (3+ repeats kept twice) on `/draft` sources and all translations; `clean_translation` drops model commentary ("Okay, let's see. The user's message…") and text before `</think>`.
+- Build notes: E: was full (LNK1180); engine needs `LIBCLANG_PATH=E:/tools/libclang`, `VULKAN_SDK=E:\VulkanSDK`, and VS BuildTools cmake on PATH; ISCC needs `/DVulkanLoader=E:\cargo-target\wpagpu\vulkan-1.dll`.
+- Not seen on screen: the new overlay buttons and menus (the strip was off in settings), hide-when-quiet timing.

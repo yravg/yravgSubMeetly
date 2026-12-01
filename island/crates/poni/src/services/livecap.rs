@@ -170,7 +170,8 @@ fn translator(port: u16, langs: Arc<Mutex<(String, String)>>, log: SessionLog, r
         let translation = if tgt == poni_core::capture::NO_TRANSLATION || tgt == src {
             String::new()
         } else {
-            let path = format!("{}&fast=1", translate_path((src != "auto").then_some(src.as_str()), &tgt));
+            // live=1: the engine shows this caption (original and translation) on the Live page too.
+            let path = format!("{}&fast=1&live=1", translate_path((src != "auto").then_some(src.as_str()), &tgt));
             helper_translate(port, &path, &f.text).and_then(|(c, b)| parse_translation(c, &b).ok()).unwrap_or_default()
         };
         let mut l = log.lock().unwrap_or_else(|e| e.into_inner());

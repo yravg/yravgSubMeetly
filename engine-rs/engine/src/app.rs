@@ -694,6 +694,11 @@ impl App {
                         .with_translator(|mt| mt.translate(&text, &src, &tgt, false))?;
                     (t, model_id, "llm")
                 };
+                let out = clean_translation(&out);
+                // Fast latency (Windows Live Captions) sends each caption here: it is the Live page's line.
+                if q.get("live").is_some_and(|v| v == "1") {
+                    self.record_live(&collapse_repeats(&text), &out, ms(), 0);
+                }
                 self.json_response(
                     request,
                     200,
@@ -818,6 +823,7 @@ impl App {
             }
         };
         let asr_ms = ms();
+        let source = collapse_repeats(&source);
         if !draft_source_ok(&source, pcm.len()) {
             return Ok(self.json_response(
                 request,
@@ -832,6 +838,7 @@ impl App {
         if !interim {
             match crate::providers::try_translate(&self.state_dir, &source, src, tgt) {
                 Some(Ok((translation, via))) => {
+                    let translation = clean_translation(&translation);
                     let translate_ms = ms().saturating_sub(asr_ms);
                     self.record_live_via(asr_via, &source, &translation, ms(), pcm.len());
                     return Ok(self.json_response(
@@ -886,7 +893,7 @@ impl App {
             DraftMt::WhisperEnglish => {
                 // No ready translation model: Whisper's own translate task gives English.
                 let mt_start = std::time::Instant::now();
-                let translation = self.ml.text(&pcm, language, Task::Translate)?;
+                let translation = clean_translation(&self.ml.text(&pcm, language, Task::Translate)?);
                 let translate_ms = mt_start.elapsed().as_millis() as u64;
                 if !interim {
                     self.record_live_via(asr_via, &source, &translation, ms(), pcm.len());
@@ -934,6 +941,7 @@ impl App {
         } else {
             self.ml.translate_fast_with_via(&source, src, tgt)?
         };
+        let translation = clean_translation(&translation);
         let translate_ms = mt_start.elapsed().as_millis() as u64;
         if !interim {
             self.record_live_via(asr_via, &source, &translation, ms(), pcm.len());
@@ -2754,6 +2762,69 @@ fn false_line(line: &str) -> bool {
     true
 }
 
+/// `items` with every unit (1 to `max_len` items) repeated `min_reps` or more times in a row kept twice.
+fn squeeze_repeats<T: PartialEq + Clone>(items: &[T], max_len: usize, min_reps: usize) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(items.len());
+    let mut i = 0;
+    'outer: while i < items.len() {
+        for len in 1..=max_len.min((items.len() - i) / min_reps) {
+            let unit = &items[i..i + len];
+            let mut n = 1;
+            while i + (n + 1) * len <= items.len() && &items[i + n * len..i + (n + 1) * len] == unit {
+                n += 1;
+            }
+            if n >= min_reps {
+                out.extend_from_slice(unit);
+                out.extend_from_slice(unit);
+                i += n * len;
+                continue 'outer;
+            }
+        }
+        out.push(items[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// A phrase said 3 or more times in a row ("OK OK OK OK", "Connelo Ekarashi Connelo Ekarashi …") is
+/// a speech model stuck in a loop, not speech: it is kept twice. Words (split by spaces) first, then
+/// characters (4 or more in a row) for scripts written without spaces ("うっ…うっ…うっ…うっ…").
+fn collapse_repeats(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let joined = squeeze_repeats(&words, 6, 3).join(" ");
+    let chars: Vec<char> = joined.chars().collect();
+    if chars.len() < 12 {
+        return joined;
+    }
+    squeeze_repeats(&chars, 8, 4).into_iter().collect()
+}
+
+/// A translation that is the model talking about the task ("Okay, let's see. The user's message is in
+/// Chinese…") or still holds its reasoning is not a translation: the reasoning is cut, a line that is
+/// only commentary becomes empty (the caption then shows the original alone), and loops are collapsed.
+fn clean_translation(text: &str) -> String {
+    let mut t = text;
+    if let Some((_, after)) = t.rsplit_once("</think>") {
+        t = after;
+    }
+    let t = t.trim();
+    let lower = t.to_lowercase();
+    const META: &[&str] = &[
+        "okay, let's see",
+        "okay, let me",
+        "let me translate",
+        "the user's message",
+        "the user wants",
+        "the user is asking",
+        "<think>",
+        "i need to translate",
+    ];
+    if META.iter().any(|m| lower.starts_with(m) || (lower.contains(m) && lower.contains("translat"))) {
+        return String::new();
+    }
+    collapse_repeats(t)
+}
+
 fn draft_source_ok(source: &str, samples: usize) -> bool {
     let s = source.trim();
     if s.is_empty() || false_line(s) {
@@ -3102,5 +3173,44 @@ mod tests {
         assert_eq!(percent_decode("a+b"), "a+b");
         assert_eq!(percent_decode("caf%C3%A9"), "café");
         assert_eq!(percent_decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn a_looping_line_is_kept_twice() {
+        assert_eq!(collapse_repeats("OK OK OK OK OK OK OK OK OK OK"), "OK OK");
+        assert_eq!(
+            collapse_repeats("Connelo Ekarashi Connelo Ekarashi Connelo Ekarashi Connelo Ekarashi"),
+            "Connelo Ekarashi Connelo Ekarashi"
+        );
+        assert_eq!(
+            collapse_repeats("What is that? What is that? What is that? What is that? How are you"),
+            "What is that? What is that? How are you"
+        );
+        assert_eq!(collapse_repeats("うっ…うっ…うっ…うっ…うっ…うっ…と言った"), "うっ…うっ…と言った");
+    }
+
+    #[test]
+    fn ordinary_lines_are_left_alone() {
+        for line in [
+            "We will go, go now.",
+            "No, no, no.",
+            "ははは",
+            "The first item is the release plan.",
+            "Because there is what is called the... Can I?",
+            "好 走 走 要不要再吃",
+            "aaa",
+        ] {
+            assert_eq!(collapse_repeats(line), line, "{line}");
+        }
+    }
+
+    #[test]
+    fn model_commentary_is_not_a_translation() {
+        assert_eq!(
+            clean_translation("Okay, let's see. The user's message is in Chinese, and they want it translated into English."),
+            ""
+        );
+        assert_eq!(clean_translation("<think>\nhmm\n</think>\n\nGood morning."), "Good morning.");
+        assert_eq!(clean_translation("The user interface is ready."), "The user interface is ready.");
     }
 }
