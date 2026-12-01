@@ -401,8 +401,21 @@ impl Ml {
         task: Task,
         wait: std::time::Duration,
     ) -> Result<Option<(String, Option<String>)>> {
-        self.with_asr_within(wait, |asr| asr.transcribe_with_lang(pcm, language, task))
-            .map(|res| res.map(|(segs, lang)| (joined(&segs), lang)))
+        self.text_within_with_prompt(pcm, language, task, None, wait)
+    }
+
+    pub fn text_within_with_prompt(
+        &self,
+        pcm: &[f32],
+        language: Option<&str>,
+        task: Task,
+        prompt: Option<&str>,
+        wait: std::time::Duration,
+    ) -> Result<Option<(String, Option<String>)>> {
+        self.with_asr_within(wait, |asr| {
+            asr.transcribe_with_prompt(pcm, language, task, prompt)
+        })
+        .map(|res| res.map(|(segs, lang)| (joined(&segs), lang)))
     }
 
     fn asr_in<R>(

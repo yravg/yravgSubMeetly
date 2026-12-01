@@ -28,6 +28,7 @@ pub mod packs;
 pub mod protocol;
 pub mod providers;
 pub mod server;
+pub mod speech_prompt;
 pub mod state;
 pub mod templates;
 pub mod translate;

@@ -90,10 +90,20 @@ impl WhisperAsr {
         language: Option<&str>,
         task: Task,
     ) -> Result<(Vec<Segment>, Option<String>)> {
+        self.transcribe_with_prompt(pcm, language, task, None)
+    }
+
+    pub fn transcribe_with_prompt(
+        &mut self,
+        pcm: &[f32],
+        language: Option<&str>,
+        task: Task,
+        prompt: Option<&str>,
+    ) -> Result<(Vec<Segment>, Option<String>)> {
         match self {
-            Self::Candle(asr) => asr.transcribe_with_lang(pcm, language, task),
+            Self::Candle(asr) => asr.transcribe_with_prompt(pcm, language, task, prompt),
             #[cfg(feature = "whisper-cpp")]
-            Self::Ggml(asr) => asr.transcribe_with_lang(pcm, language, task),
+            Self::Ggml(asr) => asr.transcribe_with_prompt(pcm, language, task, prompt),
         }
     }
 
@@ -130,6 +140,7 @@ pub struct CandleAsr {
     device: Device,
     sot: u32,
     eot: u32,
+    startofprev: Option<u32>,
     transcribe: u32,
     translate: u32,
     no_speech: Option<u32>,
@@ -318,6 +329,7 @@ impl CandleAsr {
 
         let sot = token(&tokenizer, w::SOT_TOKEN)?;
         let eot = token(&tokenizer, w::EOT_TOKEN)?;
+        let startofprev = tokenizer.token_to_id("<|startofprev|>");
         let no_timestamps = token(&tokenizer, w::NO_TIMESTAMPS_TOKEN)?;
         let languages: Vec<(&'static str, u32)> = LANGUAGES
             .iter()
@@ -349,6 +361,7 @@ impl CandleAsr {
             device,
             sot,
             eot,
+            startofprev,
             no_speech,
             ts_begin,
             blank,
@@ -406,10 +419,11 @@ impl CandleAsr {
             let (mut logits, ys) = self.logits_last(&tokens, features, step == 0)?;
             if step == 0 {
                 if let Some(ns) = self.no_speech {
+                    let sot_idx = prompt.iter().position(|&t| t == self.sot).unwrap_or(0);
                     let first = self
                         .model
                         .decoder
-                        .final_linear(&ys.i((..1, ..1))?)?
+                        .final_linear(&ys.i((..1, sot_idx..sot_idx + 1))?)?
                         .i(0)?
                         .i(0)?
                         .to_vec1::<f32>()?;
@@ -519,6 +533,16 @@ impl CandleAsr {
         language: Option<&str>,
         task: Task,
     ) -> Result<(Vec<Segment>, Option<String>)> {
+        self.transcribe_with_prompt(pcm, language, task, None)
+    }
+
+    pub fn transcribe_with_prompt(
+        &mut self,
+        pcm: &[f32],
+        language: Option<&str>,
+        task: Task,
+        prompt: Option<&str>,
+    ) -> Result<(Vec<Segment>, Option<String>)> {
         let content_frames = pcm.len() / w::HOP_LENGTH;
         // faster-whisper: log-mel of the audio plus 160 samples only; a short
         // last window is zero-padded in mel space (not log-mel silence).
@@ -533,6 +557,24 @@ impl CandleAsr {
         let task_token = match task {
             Task::Transcribe => self.transcribe,
             Task::Translate => self.translate,
+        };
+        let prompt_prefix: Vec<u32> = match (
+            self.startofprev,
+            prompt.map(str::trim).filter(|p| !p.is_empty()),
+        ) {
+            (Some(sop), Some(text)) => {
+                let ids = self
+                    .tokenizer
+                    .encode(text, false)
+                    .map_err(|e| anyhow!("{e}"))?
+                    .get_ids()
+                    .to_vec();
+                let mut prefix = Vec::with_capacity(ids.len().min(crate::speech_prompt::MAX_PROMPT_TOKENS) + 1);
+                prefix.push(sop);
+                prefix.extend(ids.into_iter().take(crate::speech_prompt::MAX_PROMPT_TOKENS));
+                prefix
+            }
+            _ => Vec::new(),
         };
         let mut lang_token = language.map(|code| self.language_token(code)).transpose()?;
         let mut detected_lang = language.map(str::to_string);
@@ -555,8 +597,10 @@ impl CandleAsr {
                     id
                 }
             };
-            let (sampled, avg, no_speech) =
-                self.decode_window(&features, &[self.sot, lang, task_token])?;
+            let mut decoder_prompt = Vec::with_capacity(prompt_prefix.len() + 3);
+            decoder_prompt.extend_from_slice(&prompt_prefix);
+            decoder_prompt.extend_from_slice(&[self.sot, lang, task_token]);
+            let (sampled, avg, no_speech) = self.decode_window(&features, &decoder_prompt)?;
             let offset = seek as f64 / FRAMES_PER_SEC;
             if no_speech > w::NO_SPEECH_THRESHOLD && avg < w::LOGPROB_THRESHOLD {
                 seek += segment_frames;

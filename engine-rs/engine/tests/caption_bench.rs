@@ -265,3 +265,96 @@ fn caption_bench() {
         );
     }
 }
+
+#[test]
+#[ignore = "needs cached ggml/whisper-large-v3-turbo-q5_0 on disk; run with --ignored --nocapture"]
+fn speech_prompt_latency_bench() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let model_id = "ggml/whisper-large-v3-turbo-q5_0";
+    let cache = std::env::var_os("HF_HUB_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(hub_cache_dir);
+    let mut asr = submeetly_engine::whisper::WhisperAsr::load(
+        model_id,
+        candle_core::Device::Cpu,
+        true,
+        &cache,
+    )
+    .expect("cached ggml whisper-large-v3-turbo-q5_0");
+    println!(
+        "model={model_id} device={} gpu={:?}",
+        asr.device_label(),
+        asr.gpu_name()
+    );
+
+    // Collect at least 10 4-second windows from CC0 English clips.
+    let win = WINDOW_S * SAMPLE_RATE as usize;
+    let mut windows: Vec<Vec<f32>> = Vec::new();
+    for clip in ["en-1", "en-2", "en-3", "en-4", "en-5", "en-6"] {
+        let pcm = decode_file(&root.join(format!("test/samples/cc0/{clip}.mp3"))).unwrap();
+        for chunk in pcm.chunks(win) {
+            if chunk.len() >= SAMPLE_RATE as usize {
+                windows.push(chunk.to_vec());
+            }
+        }
+    }
+    assert!(windows.len() >= 10, "need >= 10 windows, got {}", windows.len());
+    let windows = &windows[..12.min(windows.len())];
+
+    // 40-term EPCI prompt.
+    let epci_csv = submeetly_engine::packs::PACKS[0].2;
+    let terms: Vec<String> = submeetly_engine::glossary::parse_csv(epci_csv)
+        .entries
+        .into_iter()
+        .take(40)
+        .map(|e| e.term)
+        .collect();
+    let prompt = submeetly_engine::speech_prompt::build_prompt(
+        None,
+        &terms,
+        &[],
+        Some("en"),
+        submeetly_engine::speech_prompt::MAX_PROMPT_CHARS,
+        None,
+    );
+    println!(
+        "windows={} prompt_terms={} prompt_chars={}",
+        windows.len(),
+        terms.len(),
+        prompt.chars().count()
+    );
+
+    // Warm up once before timing.
+    let _ = asr.transcribe_with_prompt(&windows[0], Some("en"), Task::Transcribe, None);
+
+    let mut plain_ms = Vec::with_capacity(windows.len());
+    for w in windows {
+        let t = Instant::now();
+        let _ = asr
+            .transcribe_with_prompt(w, Some("en"), Task::Transcribe, None)
+            .unwrap();
+        plain_ms.push(ms_since(t));
+    }
+    let mut prompted_ms = Vec::with_capacity(windows.len());
+    for w in windows {
+        let t = Instant::now();
+        let _ = asr
+            .transcribe_with_prompt(w, Some("en"), Task::Transcribe, Some(&prompt))
+            .unwrap();
+        prompted_ms.push(ms_since(t));
+    }
+    plain_ms.sort_by(f64::total_cmp);
+    prompted_ms.sort_by(f64::total_cmp);
+    println!(
+        "without_prompt n={} p50={:.1} ms p95={:.1} ms",
+        plain_ms.len(),
+        pct(&plain_ms, 0.5),
+        pct(&plain_ms, 0.95)
+    );
+    println!(
+        "with_40_term_epci_prompt n={} p50={:.1} ms p95={:.1} ms",
+        prompted_ms.len(),
+        pct(&prompted_ms, 0.5),
+        pct(&prompted_ms, 0.95)
+    );
+}

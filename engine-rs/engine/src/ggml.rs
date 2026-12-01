@@ -105,10 +105,26 @@ mod run {
             language: Option<&str>,
             task: Task,
         ) -> Result<(Vec<Segment>, Option<String>)> {
+            self.transcribe_with_prompt(pcm, language, task, None)
+        }
+
+        pub fn transcribe_with_prompt(
+            &mut self,
+            pcm: &[f32],
+            language: Option<&str>,
+            task: Task,
+            prompt: Option<&str>,
+        ) -> Result<(Vec<Segment>, Option<String>)> {
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
             params.set_language(Some(language.unwrap_or("auto")));
             params.set_translate(matches!(task, Task::Translate));
             params.set_no_context(true);
+            let clean_prompt = prompt
+                .map(|p| p.replace('\0', ""))
+                .filter(|p| !p.trim().is_empty());
+            if let Some(p) = clean_prompt.as_deref() {
+                params.set_initial_prompt(p);
+            }
             params.set_print_special(false);
             params.set_print_progress(false);
             params.set_print_realtime(false);

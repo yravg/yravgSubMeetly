@@ -138,6 +138,7 @@ pub struct App {
     integrations: crate::integrations::Integrations,
     packs: crate::packs::PackStore,
     lang_lock: Mutex<LangLock>,
+    session_ctx: Mutex<SessionContext>,
 }
 
 impl App {
@@ -190,6 +191,7 @@ impl App {
             calendar: Calendar::new(state_dir.clone()),
             packs: crate::packs::PackStore::new(state_dir.clone()),
             lang_lock: Mutex::new(LangLock::default()),
+            session_ctx: Mutex::new(SessionContext::default()),
             state_dir,
             bench,
             models_path,
@@ -799,6 +801,30 @@ impl App {
             .unwrap_or_else(|e| e.into_inner())
             .effective_lang(&requested_lang, session, std::time::Instant::now());
         let language = effective_lang.as_deref();
+        let field = self.resolve_draft_field(q);
+        let pack_entries = self.packs.entries(&field);
+        let speech_prompt = {
+            let mut ctx = self.session_ctx.lock().unwrap_or_else(|e| e.into_inner());
+            ctx.sync_session(session);
+            let prev = q
+                .get("prev")
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| (!ctx.last_final.is_empty()).then_some(ctx.last_final.as_str()));
+            let pack_terms: Vec<String> = pack_entries
+                .as_deref()
+                .map(|entries| entries.iter().map(|e| e.term.clone()).collect())
+                .unwrap_or_default();
+            crate::speech_prompt::build_prompt(
+                prev,
+                &pack_terms,
+                &ctx.heard_terms,
+                language.or(Some(requested_lang.as_str())),
+                crate::speech_prompt::MAX_PROMPT_CHARS,
+                None,
+            )
+        };
+        let prompt_arg = (!speech_prompt.is_empty()).then_some(speech_prompt.as_str());
         // The person's cloud speech service, when on, hears a final line first (within 3 s); on any
         // failure this device hears it in the same request and `asrError` says why. Interims stay here.
         let cloud = if interim {
@@ -816,10 +842,11 @@ impl App {
             None => {
                 // An interim only goes when the model is free; a final waits less than the island's 25 s.
                 let wait = if interim { 0 } else { 20 };
-                let Some((source, detected)) = self.ml.text_within_with_lang(
+                let Some((source, detected)) = self.ml.text_within_with_prompt(
                     &pcm,
                     language,
                     Task::Transcribe,
+                    prompt_arg,
                     std::time::Duration::from_secs(wait),
                 )?
                 else {
@@ -838,7 +865,8 @@ impl App {
         };
         let asr_ms = ms();
         let source = collapse_repeats(&source);
-        let had_speech = draft_source_ok(&source, pcm.len());
+        let had_speech = draft_source_ok(&source, pcm.len())
+            && !crate::speech_prompt::is_prompt_echo(&source, &speech_prompt);
         self.lang_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -868,9 +896,11 @@ impl App {
                 asr(json!({ "source": "", "translation": "", "ms": ms(), "asr_ms": asr_ms })),
             ));
         }
-        let field = self.resolve_draft_field(q);
-        let pack_entries = self.packs.entries(&field);
         let (source, fixes) = apply_draft_source_pack(&source, pack_entries.as_deref());
+        if !interim {
+            let mut ctx = self.session_ctx.lock().unwrap_or_else(|e| e.into_inner());
+            ctx.record_final(session, &source, pack_entries.as_deref());
+        }
         let with_fixes = |mut v: Value| -> Value {
             if fixes > 0 {
                 v["fixes"] = json!(fixes);
@@ -2780,6 +2810,44 @@ impl LangLock {
         } else if let Some(last) = self.last_speech {
             if now.saturating_duration_since(last) > LANG_LOCK_GAP {
                 self.locked = None;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct SessionContext {
+    session: Option<String>,
+    last_final: String,
+    heard_terms: Vec<String>,
+}
+
+impl SessionContext {
+    fn sync_session(&mut self, session: Option<&str>) {
+        if self.session.as_deref() != session {
+            self.session = session.map(str::to_string);
+            self.last_final.clear();
+            self.heard_terms.clear();
+        }
+    }
+
+    fn record_final(
+        &mut self,
+        session: Option<&str>,
+        source: &str,
+        entries: Option<&[crate::glossary::GlossaryEntry]>,
+    ) {
+        self.sync_session(session);
+        self.last_final = source.to_string();
+        if let Some(entries) = entries {
+            for e in crate::glossary::terms_in_text(source, entries) {
+                if !self
+                    .heard_terms
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(&e.term))
+                {
+                    self.heard_terms.push(e.term.clone());
+                }
             }
         }
     }
