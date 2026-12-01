@@ -16,8 +16,7 @@ const LANGS = new Set(['en', 'id', 'ms', 'th', 'vi', 'tl', 'my', 'km', 'lo', 'ta
 // Everyday English words. A heard-as made only of these would rewrite ordinary speech ("case on" ->
 // caisson in "just in case on Friday", "pay now" -> PayNow). A re-spaced lower-case compound is the
 // one exception ("top sides" -> topsides): the fix only joins words. A term made only of everyday
-// words in another letter case ("FAST", "WHO") would re-case normal speech, since a term also matches
-// itself. Not checked: spelled-out letters ("A I A") and forms with a hyphen or digit, which normal
+// words in Title Case ("Public Bank") would re-case normal speech, since a term also matches itself. Not checked: spelled-out letters ("A I A") and forms with a hyphen or digit, which normal
 // speech does not produce.
 const COMMON = new Set(readFileSync('test/fixtures/common-english-words.txt', 'utf8')
   .split(/\r?\n/).filter((l) => !l.startsWith('#')).join(' ').split(/\s+/).filter(Boolean));
@@ -54,7 +53,8 @@ for (const file of packs()) {
     for (const e of entries) owner.set(e.term.toLowerCase(), e.term);
     const problems = [];
     for (const e of entries) {
-      if (e.term !== e.term.toLowerCase() && everyday(e.term)) {
+      // All-capital acronyms are exempt: the engine leaves a case-only match of one alone (glossary.js).
+      if (e.term !== e.term.toLowerCase() && e.term !== e.term.toUpperCase() && everyday(e.term)) {
         problems.push(`${e.term}: the term is everyday English in another letter case`);
       }
       for (const h of e.heard) {
