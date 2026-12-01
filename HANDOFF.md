@@ -606,3 +606,10 @@ Fitur besar; status per langkah ada di `docs/handoff/pill-meetings.md`, rencana 
 - Engine: `/translate?live=1` records the Live line (Fast latency used to leave the Live page on a stale line with no original); `collapse_repeats` (3+ repeats kept twice) on `/draft` sources and all translations; `clean_translation` drops model commentary ("Okay, let's see. The user's message…") and text before `</think>`.
 - Build notes: E: was full (LNK1180); engine needs `LIBCLANG_PATH=E:/tools/libclang`, `VULKAN_SDK=E:\VulkanSDK`, and VS BuildTools cmake on PATH; ISCC needs `/DVulkanLoader=E:\cargo-target\wpagpu\vulkan-1.dll`.
 - Not seen on screen: the new overlay buttons and menus (the strip was off in settings), hide-when-quiet timing.
+
+## Island 1.6.0: ASEAN languages and 31 industry packs (2026-12-02)
+
+- Installed on the laptop: **1.6.0** (`island/dist/Kasi-Setup-1.6.0.exe`, 39.0 MB, sha256 e179a1c3...7619). Built in `E:\cargo-target\wpagpu`.
+- All ASEAN languages in every picker (Tetum translate-into only), 31 industry packs (Meeting field), speech prompt, live heard-as fix in the engine, term-aware translation, script check, language lock. Status, gates and next steps: `docs/handoff/asean-languages.md`; plan `docs/roadmap/asean-languages.md`.
+- Workers: Antigravity `agy` with `gemini-4-neon-medium` (owner's choice, 2026-12-02), Orca run run_92a3cfbb384c.
+

@@ -30,23 +30,40 @@ Briefs: `E:\orca\tmp\claude\e82400107c6fe069\b57c0ee9-2ef5-4ecc-be8d-208d1944a67
 
 | Step | State | Evidence |
 | --- | --- | --- |
-| Roadmap, spec scope change, pack validator | done | 1f64767; `node --test test/industry-packs.test.mjs` 2 pass, 1 skipped (registry not written yet) |
-| A01-A04, A06, A08, A11-A13, A15 engine | in progress | asean-engine |
-| A01, A07, A17-A19 island | in progress | asean-island |
-| A05 packs (30) | in progress | packs-1..3 |
-| A01, A02 app window lists | in progress | asean-app; consistency test `test/language-lists.test.mjs` by the lead after merge |
-| Research for A10, A14, A20 | in progress | asean-research |
-| Merge, gates, latency before/after, build, install | open | lead |
-| Wave 2: A09, A10, A14, A16, A20 | open | |
+| Roadmap, spec scope change, pack validator | done | 1f64767 |
+| A05 30 packs (31 with EPCI, 4,107 entries) | done | 0700fd1; `node --test test/industry-packs.test.mjs` 33 pass |
+| A01, A02 app window and extension lists, lang-detect | done | 0700fd1; asean-app-langs + lang-detect pass |
+| A01, A07, A17, A18, A19 pill | done | merge 64b8ddd (4eec3d0..7b52106); poni-core 669 pass, poni 344 pass (lead run, release, merged tree) |
+| A01, A03, A04, A06, A08, A11, A12, A13, A15 engine | done | merge c86a136 (e3ecdd0..22128dd) + lead fixes c56e633 |
+| A02 language-list check | done | `test/language-lists.test.mjs` 4 pass |
+| Latency (P0) | done | `caption_bench speech_prompt_latency_bench`, RTX 4060 vulkan, large-v3-turbo q5_0, 12 windows: p50 133.6 ms plain vs 136.7 ms with 40-term EPCI prompt (+2.3 %), p95 134.4 vs 139.8 |
+| Build and install 1.6.0 | done | `island/dist/Kasi-Setup-1.6.0.exe` 39.0 MB sha256 e179a1c3...7619; registry 1.6.0; live `/packs` 31, `/languages/targets` 20 codes |
+| Wave 2: A09, A10, A14, A16, A20 | open | research in `docs/research/asean-models.md` |
+
+Lead review findings fixed in c56e633: the echo guard dropped real captions that repeated part of the
+previous line (substring rule); the language lock locked on one window (now two agreeing windows).
+Worker-side fix E2b: case-only fixes skip all-caps acronyms (WHO, MAS), so packs may carry them again.
+
+## Gate results (merged tree, 2026-12-02)
+
+- Engine lib tests: 218 pass, 3 fail, all environment-only and in files this work did not touch
+  (`models::a_plain_path...` gets a `\?\` path prefix; two `agent_cli` tests cannot run a .cmd agent in the sandbox).
+- Engine HTTP goldens: 94 of 102 pass; the 8 failing are /notes goldens older than this work (notes code untouched).
+- clippy `-D warnings`: one old lint left at `ggml.rs:71` (2026-11-21 code); none from this work.
+- JS: industry-packs, language-lists, glossary, lang-detect, asean-app-langs, no-recorded-data: 74 pass.
+- Not run: full `npm test` suite (browser harness tests need the python3 shim), live caption on real audio
+  with a field picked, the Meeting field row clicked on screen.
 
 ## Known
 
-- Disk: E: about 1.6 GB free, C: about 14 GB. Worker worktrees are on C:. Rust builds share
-  `E:\cargo-target\wpagpu` (release only). Deleting the stale `E:\cargo-target\sm-calendar` (15 GB, last
-  used 2026-11-21) was blocked by a hook; it needs the owner's OK.
+- Disk: E: about 0.5 GB free, C: about 13 GB. Deleting the stale `E:\cargo-target\sm-calendar`
+  (15 GB, last used 2026-11-21) was blocked by a hook; it needs the owner's OK.
+- The HF cache is a junction to `E:\C-moved\.cache\huggingface`; the installed app keeps models in
+  `%LOCALAPPDATA%\yravgSubMeetly\models` (pass that as `HF_HUB_CACHE` to the latency bench, or it downloads).
+- Removed acronyms that the E2b rule now makes safe (WHO, CAR, MAS, FAST, A*STAR, ...) can be added back.
 
 ## Next step
 
-Wait for worker reports; review each diff (spec and standards separately), merge asean-engine and
-asean-island into fix/caption-backlog, register the 30 packs in `engine-rs/engine/src/packs.rs`, write
-`test/language-lists.test.mjs`, run all gates, measure caption latency, build and install.
+Wave 2, A20 first: a local benchmark (FLEURS speech subsets, FLORES+ devtest with an HF token) per ASEAN
+language with results under `local/bench-asean/`, then A14 (TranslateGemma 4B as an ASEAN translation
+tier), A10 (Thai and Vietnamese speech models), A16 (previous line as translation context).

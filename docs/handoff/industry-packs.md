@@ -13,15 +13,16 @@ Updated 2026-12-01. Run under mattpo (`/mattpo:mattpo-mode`, spec-and-tickets pl
 | Kasi 1.5.1 built and installed | done | `island/dist/Kasi-Setup-1.5.1.exe` sha256 840ddeba…7cbf; installed 1.5.1 (registry), app running, engine `/health` ok on vulkan |
 | Repo guard for recorded data | done | `.gitignore` media + `local/`; `node --test test/no-recorded-data.test.mjs` 2/2 |
 | 01 test set + baseline | open | next |
-| 02 lock session language | open | |
-| 03 speech prompt | open | |
-| 04 meeting field setting | open | |
-| 05 live heard-as fix | open | |
-| 06 learning loop | open | |
+| 02 lock session language | done | engine LangLock, two agreeing windows (c56e633); see asean-languages handoff |
+| 03 speech prompt | done | speech_prompt.rs + ggml initial prompt, +2.3 % latency (asean-languages handoff) |
+| 04 meeting field setting | done | 31 packs, Settings › Speech › Meeting field, /ui-prefs field |
+| 05 live heard-as fix | done | engine glossary.rs, golden parity with glossary.js (50 cases) |
+| 06 learning loop | engine half done | `POST /packs/heard`; the Minutes "Apply correction" hook is still open |
 
 Known:
 - Build: `npm` shim on PATH is broken (kimi-desktop); use `node esbuild.config.mjs`. Engine build needs `LIBCLANG_PATH=E:/tools/libclang`, `VULKAN_SDK=E:\VulkanSDK`. `build-installer.ps1` under PowerShell 5.1 stops on cargo stderr; run its steps from Bash.
 - D: drive is not mounted; Rust builds used `E:\cargo-target\sm-calendar-island` (E: about 7 GB free).
 - Committed and pushed to main as c24ddce (2026-12-01).
 
-Next step: ticket 01, collect public EPCI talk clips into `local/test-set/` and record the baseline.
+Next step: ticket 01 (test set and baseline, now folded into ASEAN A20), then the Minutes correction hook for ticket 06.
+ASEAN work and the 30 more packs: `docs/handoff/asean-languages.md`.
