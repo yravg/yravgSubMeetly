@@ -577,4 +577,89 @@ mod tests {
         assert!(wrapped.len() >= 3, "expected long Thai sentence to wrap into multiple lines, got {wrapped:?}");
         assert_eq!(wrapped.concat(), sentence);
     }
+
+    #[test]
+    #[ignore = "writes PNGs to .checkpoints/ for visual glyph check (A19)"]
+    fn render_asean_script_glyphs() {
+        use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F};
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1CreateFactory, ID2D1Factory, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1_RENDER_TARGET_USAGE_NONE,
+        };
+        use windows::Win32::Graphics::DirectWrite::{
+            DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        let samples: [(&str, &str); 5] = [
+            ("Thai", "Thai: วันนี้อากาศดีมากเรามาประชุมเรื่องโครงการใหม่กันเถอะ"),
+            ("Khmer", "Khmer: សួស្តី ថ្ងៃនេះយើងមានកិច្ចប្រជុំអំពីគម្រោងថ្មី"),
+            ("Lao", "Lao: ສະບາຍດີ ມື້ນີ້ພວກເຮົາມີກອງປະຊຸມກ່ຽວກັບໂຄງການໃໝ່"),
+            ("Burmese", "Burmese: မင်္ဂလာပါ ဒီနေ့ စီမံကိန်းအသစ်အကြောင်း အစည်းအဝေးရှိပါတယ်"),
+            ("Tamil", "Tamil: வணக்கம் இன்று புதிய திட்டம் பற்றி கூட்டம் உள்ளது"),
+        ];
+
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../.checkpoints");
+        let _ = std::fs::create_dir_all(&dir);
+
+        // 1. Overlay (GDI DrawTextW + ICU line wrapping)
+        unsafe {
+            let screen_dc = GetDC(None);
+            let hdc = CreateCompatibleDC(screen_dc);
+            let font = Font::new(26, false);
+            let w = 680i32;
+            let pad = 20i32;
+            let inner = w - 2 * pad;
+            let mut masks = Vec::new();
+            let mut y = pad;
+            for (_, text) in &samples {
+                let h = measure(hdc, &font, text, inner, DT_LEFT);
+                if let Some(m) = raster(hdc, &font, text, inner, h, DT_LEFT) {
+                    masks.push((overlay::Rgb(245, 245, 245), m, pad as usize, y as usize));
+                }
+                y += h + 14;
+            }
+            let total_h = y + pad;
+            let refs: Vec<(overlay::Rgb, &Mask, usize, usize)> = masks.iter().map(|(c, m, ox, oy)| (*c, m, *ox, *oy)).collect();
+            let buf = overlay::compose_bgra(w as usize, total_h as usize, overlay::Rgb(18, 18, 22), 0.95, 16.0, &refs);
+            crate::services::imaging::save_png(&dir.join("overlay-asean-glyphs.png"), w as u32, total_h as u32, &buf).unwrap();
+
+            // 2. Pill (DirectWrite + Direct2D DC render target, same font stack as gfx.rs)
+            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).unwrap();
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let fmt = dwrite
+                .CreateTextFormat(w!("Segoe UI"), None, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 20.0, w!("en-us"))
+                .unwrap();
+            let pw = 680i32;
+            let ph = 260i32;
+            let (bmp, bits) = dib(hdc, pw, ph).unwrap();
+            let old_bmp = SelectObject(hdc, HGDIOBJ(bmp.0));
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                ..Default::default()
+            };
+            let rt = d2d.CreateDCRenderTarget(&props).unwrap();
+            let rc = RECT { left: 0, top: 0, right: pw, bottom: ph };
+            rt.BindDC(hdc, &rc).unwrap();
+            let brush = rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.95, g: 0.95, b: 0.97, a: 1.0 }, None).unwrap();
+            rt.BeginDraw();
+            rt.Clear(Some(&D2D1_COLOR_F { r: 0.07, g: 0.07, b: 0.09, a: 1.0 }));
+            for (i, (_, text)) in samples.iter().enumerate() {
+                let u16s = wide(text);
+                let top = 16.0 + i as f32 * 46.0;
+                rt.DrawText(&u16s, &fmt, &D2D_RECT_F { left: 20.0, top, right: (pw - 20) as f32, bottom: top + 42.0 }, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, Default::default());
+            }
+            rt.EndDraw(None, None).unwrap();
+            let pixels = std::slice::from_raw_parts(bits, (pw * ph * 4) as usize);
+            crate::services::imaging::save_png(&dir.join("pill-asean-glyphs.png"), pw as u32, ph as u32, pixels).unwrap();
+            SelectObject(hdc, old_bmp);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+            let _ = DeleteDC(hdc);
+            ReleaseDC(None, screen_dc);
+        }
+    }
 }
