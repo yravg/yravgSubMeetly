@@ -15,9 +15,19 @@ export const STOP_WORDS = {
   en: ['the', 'and', 'is', 'are', 'was', 'were', 'this', 'that', 'with', 'have', 'has', 'had',
     'not', 'you', 'for', 'from', 'they', 'what', 'which', 'would', 'could', 'should', 'about',
     'there', 'their', 'been', 'will', 'your', 'but', 'all'],
+  // ms and id share core function words (so both beat English); divergent pairs (kerana/karena, sahaja/saja, boleh/bisa, awak/kamu, ialah/adalah, tuan) break ties between them.
   id: ['dan', 'yang', 'di', 'ke', 'dari', 'untuk', 'dengan', 'tidak', 'ini', 'itu', 'adalah',
     'saya', 'kami', 'kita', 'mereka', 'akan', 'sudah', 'bisa', 'ada', 'pada', 'dalam', 'karena',
-    'atau', 'juga', 'lebih', 'harus', 'banyak', 'orang', 'apa', 'bagaimana'],
+    'atau', 'juga', 'lebih', 'harus', 'banyak', 'orang', 'apa', 'bagaimana', 'saja', 'kamu',
+    'hanya', 'tetapi', 'belum', 'punya'],
+  ms: ['dan', 'yang', 'di', 'ke', 'dari', 'untuk', 'dengan', 'tidak', 'ini', 'itu', 'ialah',
+    'saya', 'kami', 'kita', 'mereka', 'akan', 'sudah', 'boleh', 'ada', 'pada', 'dalam', 'kerana',
+    'atau', 'juga', 'lebih', 'mesti', 'banyak', 'orang', 'apa', 'sahaja', 'awak', 'tuan',
+    'puan', 'encik', 'hendak', 'tiada', 'daripada', 'kepada', 'telah', 'bagi', 'pula'],
+  tl: ['ang', 'ng', 'mga', 'sa', 'na', 'at', 'ay', 'ito', 'iyan', 'iyon', 'ako', 'ikaw', 'ka',
+    'siya', 'kami', 'tayo', 'kayo', 'sila', 'ko', 'mo', 'niya', 'namin', 'natin', 'nila', 'hindi',
+    'oo', 'pero', 'dahil', 'kung', 'para', 'may', 'wala', 'po', 'ba', 'lang', 'din', 'rin',
+    'naman', 'kasi', 'kapag'],
   de: ['der', 'die', 'das', 'und', 'ist', 'nicht', 'ein', 'eine', 'mit', 'sich', 'auf', 'für',
     'von', 'dem', 'den', 'aber', 'auch', 'wir', 'sie', 'ich', 'haben', 'werden', 'wird', 'noch',
     'nur', 'oder', 'wenn', 'dass', 'sehr', 'kann'],
@@ -56,6 +66,10 @@ export const SCRIPT_RULES = [
   { re: /[\u3040-\u30ff]/u, langs: ['ja'] },
   { re: /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/u, langs: ['ko'] },
   { re: /[\u0e00-\u0e7f]/u, langs: ['th'] },
+  { re: /[\u0e80-\u0eff]/u, langs: ['lo'] },
+  { re: /[\u1780-\u17ff]/u, langs: ['km'] },
+  { re: /[\u1000-\u109f]/u, langs: ['my'] },
+  { re: /[\u0b80-\u0bff]/u, langs: ['ta'] },
   { re: /[\u0600-\u06ff\u0750-\u077f]/u, langs: ['ar'] },
   { re: /[\u0900-\u097f]/u, langs: ['hi'] },
   { re: /[\u0400-\u04ff]/u, langs: ['ru', 'uk'] },
@@ -99,7 +113,7 @@ export function detectLanguage(text, candidates) {
   let best = list[0];
   let bestScore = 0;
   for (const lang of list) {
-    const set = STOP_SETS[lang];
+    const set = STOP_SETS[lang] || (lang === 'fil' ? STOP_SETS.tl : null);
     if (!set) continue;
     let score = 0;
     for (const w of words) if (set.has(w)) score++;

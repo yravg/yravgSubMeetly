@@ -235,8 +235,9 @@ function openInterpreterModal() {
   const tgtGroup = t('targetLangGroup');
   // 'auto' is not a usable end of a two-way conversation — both sides are named.
   const twoWaySrc = SOURCE_LANGS.filter(([c]) => c !== 'auto');
+  const twoWayTgt = TARGET_LANGS.filter(([c]) => twoWaySrc.some(([s]) => s === c));
   $('interp-lang-a').innerHTML = `<optgroup label="${srcGroup}">${optionsHtml(twoWaySrc)}</optgroup>`;
-  $('interp-lang-b').innerHTML = `<optgroup label="${tgtGroup}">${optionsHtml(TARGET_LANGS)}</optgroup>`;
+  $('interp-lang-b').innerHTML = `<optgroup label="${tgtGroup}">${optionsHtml(twoWayTgt)}</optgroup>`;
   $('interp-lang-one').innerHTML = `<optgroup label="${tgtGroup}">${optionsHtml(TARGET_LANGS)}</optgroup>`;
   // it.a may be a language this list does not offer (e.g. a stale 'auto') —
   // fall back to the first concrete option rather than an empty select.
@@ -1963,7 +1964,7 @@ let libFilter = 'all'; // the library's On device / All / Recommended (all: ever
 let libQuery = '';
 let delAsk = null; // id of the model whose Delete asks to be confirmed
 // The caption languages the island lists (poni_core::capture::LANGS).
-const CAPTION_LANGS = ['en', 'id', 'zh', 'ja', 'ko', 'es', 'fr', 'de', 'th', 'ru', 'ar', 'vi'];
+const CAPTION_LANGS = ['en', 'id', 'ms', 'th', 'vi', 'tl', 'my', 'km', 'lo', 'ta', 'zh', 'pt', 'ja', 'ko', 'es', 'fr', 'de', 'ru', 'ar'];
 // The filter chips and the search box: built once at the top of the list, so a re-render keeps the caret.
 function modelsLibraryBar(host) {
   let bar = document.getElementById('models-lib-bar');

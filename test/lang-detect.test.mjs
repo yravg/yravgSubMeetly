@@ -26,6 +26,13 @@ test('script: Hangul, Thai, Arabic, Devanagari', () => {
   assert.equal(detectLanguage('नमस्ते दोस्तों', ['hi', 'en']), 'hi');
 });
 
+test('script: Khmer, Lao, Myanmar, Tamil', () => {
+  assert.equal(detectLanguage('សួស្តី យើងចាប់ផ្តើមប្រជុំឥឡូវនេះ', ['en', 'km']), 'km');
+  assert.equal(detectLanguage('ສະບາຍດີ ພວກເຮົາເລີ່ມປະຊຸມກັນເລີຍ', ['th', 'lo']), 'lo');
+  assert.equal(detectLanguage('မင်္ဂလာပါ အစည်းအဝေးကို စတင်ကြပါစို့', ['en', 'my']), 'my');
+  assert.equal(detectLanguage('வணக்கம், இன்றைய கூட்டத்தை தொடங்கலாம்', ['en', 'ta']), 'ta');
+});
+
 test('script: Cyrillic splits ru vs uk on ї/є/ґ/і', () => {
   assert.equal(detectLanguage('Добрый день, начнём совещание', ['ru', 'uk']), 'ru');
   assert.equal(detectLanguage('Доброго дня, які є питання?', ['ru', 'uk']), 'uk');
@@ -88,8 +95,33 @@ test('degenerate candidate lists', () => {
   assert.equal(detectLanguage('你好', ['en']), 'en');
 });
 
+test('Latin: stop words discriminate en vs tl (and fil alias)', () => {
+  assert.equal(
+    detectLanguage('Magandang umaga po, hindi pa tapos ang mga ulat para sa pulong natin', ['en', 'tl']),
+    'tl',
+  );
+  assert.equal(
+    detectLanguage('Magandang umaga po, hindi pa tapos ang mga ulat para sa pulong natin', ['en', 'fil']),
+    'fil',
+  );
+  assert.equal(
+    detectLanguage('Good morning, the quarterly report is not ready for our meeting yet', ['tl', 'en']),
+    'en',
+  );
+});
+
+test('Latin: stop words discriminate ms vs id without confusion', () => {
+  const malay = 'Saya tidak boleh hadir ke mesyuarat ini kerana awak sahaja yang tahu, tuan';
+  const indonesian = 'Saya tidak bisa hadir ke rapat ini karena kamu saja yang tahu, ini adalah keputusan kita';
+  assert.equal(detectLanguage(malay, ['id', 'ms']), 'ms');
+  assert.equal(detectLanguage(malay, ['ms', 'id']), 'ms');
+  assert.equal(detectLanguage(indonesian, ['ms', 'id']), 'id');
+  assert.equal(detectLanguage(indonesian, ['id', 'ms']), 'id');
+  assert.equal(detectLanguage(malay, ['en', 'ms']), 'ms');
+});
+
 test('stop-word lists are exported, lowercase and at least 25 words each', () => {
-  const langs = ['en', 'id', 'de', 'fr', 'es', 'it', 'nl', 'pl', 'vi', 'pt', 'tr'];
+  const langs = ['en', 'id', 'ms', 'tl', 'de', 'fr', 'es', 'it', 'nl', 'pl', 'vi', 'pt', 'tr'];
   for (const l of langs) {
     const words = STOP_WORDS[l];
     assert.ok(Array.isArray(words), `${l} missing`);

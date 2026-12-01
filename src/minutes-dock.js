@@ -24,8 +24,11 @@ const NATIVE_URL = 'http://127.0.0.1:17865';
 
 /** Target languages the on-device MT tier can produce. */
 export const TARGET_LANGS = [
-  ['en', 'English'], ['id', 'Bahasa Indonesia'], ['zh', '中文 (Chinese)'], ['ja', '日本語 (Japanese)'],
-  ['ms', 'Bahasa Melayu'], ['ar', 'العربية (Arabic)'], ['es', 'Español'], ['de', 'Deutsch'], ['ko', '한국어 (Korean)'],
+  ['en', 'English'], ['id', 'Bahasa Indonesia'], ['ms', 'Bahasa Melayu'], ['th', 'ไทย (Thai)'],
+  ['vi', 'Tiếng Việt (Vietnamese)'], ['tl', 'Filipino'], ['my', 'မြန်မာ (Burmese)'], ['km', 'ខ្មែរ (Khmer)'],
+  ['lo', 'ລາວ (Lao)'], ['ta', 'தமிழ் (Tamil)'], ['pt', 'Português'], ['tet', 'Tetum'],
+  ['zh', '中文 (Chinese)'], ['ja', '日本語 (Japanese)'], ['ar', 'العربية (Arabic)'],
+  ['es', 'Español'], ['de', 'Deutsch'], ['ko', '한국어 (Korean)'],
 ];
 
 const PANEL_LIMITS = {

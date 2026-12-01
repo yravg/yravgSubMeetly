@@ -13,24 +13,20 @@ const MIN_TERMS = 60;
 // Codes a per-language translation may use (`id:...|th:...`). Keep in step with the engine's LANG_NAMES.
 const LANGS = new Set(['en', 'id', 'ms', 'th', 'vi', 'tl', 'my', 'km', 'lo', 'ta', 'zh', 'ja', 'ko', 'pt', 'tet', 'hi', 'ar', 'de', 'fr', 'es', 'ru', 'it', 'nl', 'pl', 'tr', 'uk']);
 
-// Everyday English words. A heard-as made only of these would rewrite ordinary speech
-// ("case on" -> caisson in "just in case on Friday"), unless it is only the term re-spaced.
-const COMMON = new Set(`a about above across after again against all almost alone along already also always am among an and
-another any anyone anything are area around as ask at away back bad be because become been before began behind being
-below best better between big both but by call came can case cause change check city close come could cut day did
-different do does done down during each early east end even ever every eye face fact far feel few find fine first five
-follow for form four free from full gave get give go going gold golf good got great group had hand hard has have he head
-hear help her here high him his hold home hot hour house how however i if important in into is it its just keep kind
-know land large last late later lead left less let life light like line little live long look made make man many may me
-mean men might mind more most move much must my name near need never new next night no not now number of off often old
-on once one only open or order other our out over own part people place plan play point power put real right road room
-run said same saw say school sea see seem set she should show side since small so some something sound start state still
-stop such sure take talk tell than that the their them then there these they thing think this those though three through
-time to today together too top took toward try turn two under until up upon us use very wait walk want was watch water
-way we well went were what when where which while white who whole why will with without word work world would write year
-yes yet you young your mega over hand note bill mark fair cell pipe lay mat well head sub board case cut code base`.split(/\s+/));
+// Everyday English words. A heard-as made only of these would rewrite ordinary speech ("case on" ->
+// caisson in "just in case on Friday", "pay now" -> PayNow). A re-spaced lower-case compound is the
+// one exception ("top sides" -> topsides): the fix only joins words. A term made only of everyday
+// words in another letter case ("FAST", "WHO") would re-case normal speech, since a term also matches
+// itself. Not checked: spelled-out letters ("A I A") and forms with a hyphen or digit, which normal
+// speech does not produce.
+const COMMON = new Set(readFileSync('test/fixtures/common-english-words.txt', 'utf8')
+  .split(/\r?\n/).filter((l) => !l.startsWith('#')).join(' ').split(/\s+/).filter(Boolean));
 
 const letters = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const everyday = (s) => {
+  const w = words(s);
+  return !/[-\d]/.test(s) && !w.every((x) => x.length === 1) && w.every((x) => COMMON.has(x));
+};
 const words = (s) => s.toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean);
 
 function packs() {
@@ -58,6 +54,9 @@ for (const file of packs()) {
     for (const e of entries) owner.set(e.term.toLowerCase(), e.term);
     const problems = [];
     for (const e of entries) {
+      if (e.term !== e.term.toLowerCase() && everyday(e.term)) {
+        problems.push(`${e.term}: the term is everyday English in another letter case`);
+      }
       for (const h of e.heard) {
         const key = h.toLowerCase();
         if (key === e.term.toLowerCase()) problems.push(`${e.term}: heard-as equals the term`);
@@ -65,7 +64,8 @@ for (const file of packs()) {
         owner.set(key, e.term);
         const [a, b] = [letters(h), letters(e.term)];
         if (a + 's' === b || b + 's' === a || a + 'es' === b || b + 'es' === a) problems.push(`${e.term}: "${h}" is only a plural or singular form`);
-        if (a !== b && words(h).every((w) => COMMON.has(w))) problems.push(`${e.term}: "${h}" is made only of everyday English words`);
+        const respaced = a === b && e.term === e.term.toLowerCase();
+        if (!respaced && everyday(h)) problems.push(`${e.term}: "${h}" is made only of everyday English words`);
       }
       const tr = e.translation;
       if (tr && tr.includes(':')) {

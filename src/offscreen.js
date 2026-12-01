@@ -139,6 +139,17 @@ const ENGINE_LANG_NAMES = {
   thai: 'th',
   hindi: 'hi',
   indonesian: 'id',
+  malay: 'ms',
+  tagalog: 'tl',
+  filipino: 'tl',
+  fil: 'tl',
+  burmese: 'my',
+  myanmar: 'my',
+  khmer: 'km',
+  lao: 'lo',
+  tamil: 'ta',
+  tetum: 'tet',
+  tet: 'tet', // three letters: the two-letter cut below would make it Telugu
 };
 function normalizeEngineLanguage(lang) {
   if (typeof lang !== 'string' || !lang) return '';

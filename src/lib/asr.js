@@ -142,9 +142,17 @@ export async function warmup() {
   } catch {}
 }
 
+const ASR_LANG_ALIASES = { fil: 'tl' };
+export function normalizeAsrLanguage(lang) {
+  if (!lang || lang === 'auto') return 'auto';
+  const code = String(lang).trim().toLowerCase();
+  return ASR_LANG_ALIASES[code] || code;
+}
+
 const VOX_LANG = { auto: 'en' };
 async function voxtralGenerate(audio, { language, task }, maxNew = 200) {
-  const lang = VOX_LANG[language] || language || 'en';
+  const norm = normalizeAsrLanguage(language);
+  const lang = VOX_LANG[norm] || norm || 'en';
   const instruction =
     task === 'translate'
       ? 'Translate the speech in this audio into English. Reply with only the English translation.'
@@ -161,11 +169,12 @@ async function voxtralGenerate(audio, { language, task }, maxNew = 200) {
 
 // audio: Float32Array @ 16 kHz. Returns trimmed text.
 export async function transcribe(audio, { language = 'auto', task = 'transcribe' } = {}) {
-  if (backend === 'native') return nativeTranscribe(nativeUrl, audio, { language, task });
-  if (backend === 'voxtral') return voxtralGenerate(audio, { language, task });
+  const lang = normalizeAsrLanguage(language);
+  if (backend === 'native') return nativeTranscribe(nativeUrl, audio, { language: lang, task });
+  if (backend === 'voxtral') return voxtralGenerate(audio, { language: lang, task });
   if (!asrPipe) throw new Error('ASR model not loaded');
   const opts = { task };
-  if (language && language !== 'auto') opts.language = language;
+  if (lang !== 'auto') opts.language = lang;
   const out = await asrPipe(audio, opts);
   return (out?.text || '').trim();
 }
@@ -174,13 +183,14 @@ export async function transcribe(audio, { language = 'auto', task = 'transcribe'
 // language the ENGINE reported — null whenever it reports none. Never guessed:
 // callers that need a language fall back to their own heuristic.
 export async function transcribeDetailed(audio, { language = 'auto', task = 'transcribe' } = {}) {
-  if (backend === 'native') return nativeTranscribeDetailed(nativeUrl, audio, { language, task });
+  const lang = normalizeAsrLanguage(language);
+  if (backend === 'native') return nativeTranscribeDetailed(nativeUrl, audio, { language: lang, task });
   if (backend === 'voxtral') {
-    return { text: await voxtralGenerate(audio, { language, task }), language: null };
+    return { text: await voxtralGenerate(audio, { language: lang, task }), language: null };
   }
   if (!asrPipe) throw new Error('ASR model not loaded');
   const opts = { task };
-  if (language && language !== 'auto') opts.language = language;
+  if (lang !== 'auto') opts.language = lang;
   const out = await asrPipe(audio, opts);
   const reported = typeof out?.language === 'string' ? out.language : null;
   return { text: (out?.text || '').trim(), language: reported };
@@ -189,8 +199,9 @@ export async function transcribeDetailed(audio, { language = 'auto', task = 'tra
 // Long audio with timestamps (browser engines). Returns [{t0, t1, text}].
 export async function transcribeLong(audio, { language = 'auto', task = 'transcribe' } = {}) {
   if (backend !== 'whisper') throw new Error('transcribeLong requires the Whisper backend');
+  const lang = normalizeAsrLanguage(language);
   const opts = { task, chunk_length_s: 30, stride_length_s: 5, return_timestamps: true };
-  if (language && language !== 'auto') opts.language = language;
+  if (lang !== 'auto') opts.language = lang;
   const out = await asrPipe(audio, opts);
   return (out?.chunks || []).map((c) => ({
     t0: c.timestamp?.[0] ?? 0,
