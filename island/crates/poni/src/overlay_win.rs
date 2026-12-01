@@ -6,6 +6,8 @@
 //! premultiplied pixels `UpdateLayeredWindow` wants, so the background opacity and the text are separate
 //! (the background can be 0% while the text stays solid). Click-through is `WS_EX_TRANSPARENT`; without
 //! it the strip is dragged by its body (`HTCAPTION`) and where it was left is read back by [`dragged_to`].
+//! Its buttons (languages, Aa, ✕) open the overlay's menus or hide it, and a right-click anywhere
+//! opens all of them (`crate::app::overlay_menu`).
 //!
 //! Everything runs on the UI thread.
 
@@ -17,7 +19,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, FW_MEDIUM, FW_SEMIBOLD,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_RIGHT, DRAW_TEXT_FORMAT, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK,FF_DONTCARE, FW_BOLD, FW_MEDIUM, FW_SEMIBOLD,
     HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, TRANSPARENT, DEFAULT_PITCH, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -31,7 +33,25 @@ pub struct Content {
     pub sentences: Vec<Sentence>,
     pub settings: OverlaySettings,
     pub paused: bool,
+    /// The strip's own button, naming the languages; it opens the overlay's menu. The buttons
+    /// (this, Aa and ✕) are hidden with click-through on, where nothing can be clicked.
+    pub chip: String,
 }
+
+/// What a press on the strip was for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// The languages chip: languages, lines, pause, copy, hide.
+    Lang,
+    /// Aa: how the strip looks and where it sits.
+    Look,
+    /// ✕: hide the strip (Alt+Shift+O or the menus bring it back).
+    Hide,
+    /// A right-click anywhere: every menu at once.
+    Strip,
+}
+
+const BUTTONS: [Button; 3] = [Button::Lang, Button::Look, Button::Hide];
 
 struct Overlay {
     hwnd: HWND,
@@ -43,15 +63,40 @@ struct Overlay {
 
 thread_local! {
     static OVERLAY: std::cell::RefCell<Option<Overlay>> = const { std::cell::RefCell::new(None) };
+    /// Where the buttons are in the strip (client pixels, in `BUTTONS` order); empty while there are none.
+    static CHIP: std::cell::Cell<[RECT; 3]> = const { std::cell::Cell::new([RECT { left: 0, top: 0, right: 0, bottom: 0 }; 3]) };
 }
 
 /// Where a drag ended: set by the window procedure, taken by the app's tick.
 static DRAGGED: Mutex<Option<RECT>> = Mutex::new(None);
 
+/// The button under client point (`x`, `y`), if any.
+fn button_at(x: i32, y: i32) -> Option<Button> {
+    let rs = CHIP.get();
+    BUTTONS.into_iter().zip(rs).find(|(_, c)| x >= c.left && x < c.right && y >= c.top && y < c.bottom).map(|(b, _)| b)
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        // The body is the title bar: the system drags it, and snaps it to nothing.
-        WM_NCHITTEST => LRESULT(HTCAPTION as isize),
+        // The body is the title bar: the system drags it, and snaps it to nothing. The chip is not.
+        WM_NCHITTEST => {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut r);
+            let (x, y) = ((lp.0 & 0xffff) as i16 as i32 - r.left, ((lp.0 >> 16) & 0xffff) as i16 as i32 - r.top);
+            LRESULT(if button_at(x, y).is_some() { HTCLIENT } else { HTCAPTION } as isize)
+        }
+        // Only the buttons are client area, so a left click there is a button's.
+        WM_LBUTTONUP => {
+            let (x, y) = ((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
+            crate::app::overlay_menu(button_at(x, y).unwrap_or(Button::Strip));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP | WM_NCRBUTTONUP => {
+            crate::app::overlay_menu(Button::Strip);
+            LRESULT(0)
+        }
+        // Swallowed, so the system's caption handling does not take the release.
+        WM_NCRBUTTONDOWN => LRESULT(0),
         WM_EXITSIZEMOVE => {
             let mut r = RECT::default();
             if GetWindowRect(hwnd, &mut r).is_ok() {
@@ -87,10 +132,27 @@ fn create() -> Option<Overlay> {
 struct Font(windows::Win32::Graphics::Gdi::HFONT);
 impl Font {
     fn new(px: i32, bold: bool) -> Font {
-        let weight = if bold { FW_SEMIBOLD.0 } else { FW_MEDIUM.0 } as i32;
+        Font::face(px, if bold { FW_SEMIBOLD.0 } else { FW_MEDIUM.0 } as i32, "Segoe UI")
+    }
+    fn face(px: i32, weight: i32, family: &str) -> Font {
+        let name: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
         Font(unsafe {
-            CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, ANTIALIASED_QUALITY.0 as u32, (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32, w!("Segoe UI"))
+            CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, ANTIALIASED_QUALITY.0 as u32, (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32, PCWSTR(name.as_ptr()))
         })
+    }
+}
+
+/// A caption line's font: the person's face and size, bold all through when they asked.
+fn line_font(px: i32, translation: bool, s: &OverlaySettings) -> Font {
+    let weight = if s.bold { FW_BOLD.0 } else if translation { FW_SEMIBOLD.0 } else { FW_MEDIUM.0 } as i32;
+    Font::face(px, weight, s.face.family())
+}
+
+fn align_flag(a: overlay::Align) -> DRAW_TEXT_FORMAT {
+    match a {
+        overlay::Align::Left => DT_LEFT,
+        overlay::Align::Center => DT_CENTER,
+        overlay::Align::Right => DT_RIGHT,
     }
 }
 impl Drop for Font {
@@ -114,19 +176,31 @@ unsafe fn dib(hdc: HDC, w: i32, h: i32) -> Option<(HBITMAP, *mut u8)> {
 }
 
 /// How tall `text` is at the font's size when wrapped to `width` px.
-fn measure(hdc: HDC, font: &Font, text: &str, width: i32) -> i32 {
+fn measure(hdc: HDC, font: &Font, text: &str, width: i32, align: DRAW_TEXT_FORMAT) -> i32 {
     unsafe {
         let old = SelectObject(hdc, HGDIOBJ(font.0 .0));
         let mut t = wide(text);
         let mut r = RECT { left: 0, top: 0, right: width, bottom: 0 };
-        DrawTextW(hdc, &mut t, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_CENTER);
+        DrawTextW(hdc, &mut t, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | align);
         SelectObject(hdc, old);
         (r.bottom - r.top).max(1)
     }
 }
 
+/// The width of `text` on one line.
+fn text_width(hdc: HDC, font: &Font, text: &str) -> i32 {
+    unsafe {
+        let old = SelectObject(hdc, HGDIOBJ(font.0 .0));
+        let mut t = wide(text);
+        let mut r = RECT::default();
+        DrawTextW(hdc, &mut t, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, old);
+        r.right - r.left
+    }
+}
+
 /// The coverage of `text` drawn white on black into a `width`×`height` mask.
-fn raster(hdc: HDC, font: &Font, text: &str, width: i32, height: i32) -> Option<Mask> {
+fn raster(hdc: HDC, font: &Font, text: &str, width: i32, height: i32, align: DRAW_TEXT_FORMAT) -> Option<Mask> {
     unsafe {
         let (bmp, bits) = dib(hdc, width, height)?;
         let old_bmp = SelectObject(hdc, HGDIOBJ(bmp.0));
@@ -136,7 +210,7 @@ fn raster(hdc: HDC, font: &Font, text: &str, width: i32, height: i32) -> Option<
         SetTextColor(hdc, COLORREF(0x00FF_FFFF));
         let mut t = wide(text);
         let mut r = RECT { left: 0, top: 0, right: width, bottom: height };
-        DrawTextW(hdc, &mut t, &mut r, DT_WORDBREAK | DT_NOPREFIX | DT_CENTER);
+        DrawTextW(hdc, &mut t, &mut r, DT_WORDBREAK | DT_NOPREFIX | align);
         let px: Vec<u8> = (0..(width * height) as usize).map(|i| *bits.add(i * 4)).collect();
         SelectObject(hdc, old_font);
         SelectObject(hdc, old_bmp);
@@ -160,7 +234,8 @@ pub fn show(content: &Content, mon: &MonitorInfo) {
         let s = &content.settings;
         let scale = mon.scale();
         let screen_dip = Rect::new(0.0, 0.0, (rect.right - rect.left) as f32 / scale, (rect.bottom - rect.top) as f32 / scale);
-        let width_dip = overlay::strip_width(screen_dip.w);
+        let width_dip = overlay::strip_width(screen_dip.w, s.width_pct);
+        let align = align_flag(s.align);
         let (width_px, pad_x, pad_y) = ((width_dip * scale).round() as i32, (PAD_X * scale).round() as i32, (PAD_Y * scale).round() as i32);
         let inner = (width_px - 2 * pad_x).max(40);
         let px_size = (s.font_size as f32 * mon.dpi as f32 / 72.0).round() as i32;
@@ -182,7 +257,11 @@ pub fn show(content: &Content, mon: &MonitorInfo) {
             let n = content.sentences.len();
             for (i, sent) in content.sentences.iter().enumerate() {
                 let mut first = true;
-                for (text, color, bold) in [(&sent.original, s.original_color, false), (&sent.translation, s.translation_color, true)] {
+                let mut parts = [(&sent.original, s.original_color, false), (&sent.translation, s.translation_color, true)];
+                if s.translation_first {
+                    parts.reverse();
+                }
+                for (text, color, bold) in parts {
                     if text.is_empty() {
                         continue;
                     }
@@ -198,12 +277,22 @@ pub fn show(content: &Content, mon: &MonitorInfo) {
             if lines.is_empty() {
                 lines.push(Line { text: "Listening …".into(), color: overlay::Rgb(180, 180, 180), bold: false, small: true, gap: 0, h: 0 });
             }
+            let font_of = |l: &Line| if l.small { Font::new(((px_size as f32 * 0.6).round() as i32).max(12), false) } else { line_font(px_size, l.bold, s) };
             for l in lines.iter_mut() {
-                let size = if l.small { ((px_size as f32 * 0.6).round() as i32).max(12) } else { px_size };
-                l.h = measure(hdc, &Font::new(size, l.bold), &l.text, inner);
+                l.h = measure(hdc, &font_of(l), &l.text, inner, align);
             }
             let text_h: i32 = lines.iter().map(|l| l.h + l.gap).sum();
-            let height_px = text_h + 2 * pad_y;
+            // The buttons have their own row on top, at the right, so they never cover a caption:
+            // the languages, Aa, and ✕ (hide).
+            let chip_font = Font::new(((px_size as f32 * 0.6).round() as i32).max(12), true);
+            let labels: [&str; 3] = [content.chip.as_str(), "Aa", "✕"];
+            let chip: Option<(Vec<i32>, i32)> = (!s.click_through).then(|| {
+                let h = measure(hdc, &chip_font, "Aa", inner, DT_CENTER);
+                let ws = labels.iter().map(|l| if l.is_empty() { 0 } else { (text_width(hdc, &chip_font, l) + h).min(inner) }).collect();
+                (ws, h)
+            });
+            let chip_row = chip.as_ref().map_or(0, |(_, h)| h + (LINE_GAP * scale).round() as i32);
+            let height_px = text_h + chip_row + 2 * pad_y;
 
             // Where it goes: the same rule as on every platform, in DIPs, then back to pixels.
             let placed = overlay::place(screen_dip, width_dip, height_px as f32 / scale, s.spot);
@@ -214,10 +303,37 @@ pub fn show(content: &Content, mon: &MonitorInfo) {
             let masks: Vec<(overlay::Rgb, Mask, usize, usize)> = {
                 let mut out = Vec::new();
                 let mut top = pad_y;
+                let mut chip_at = [RECT::default(); 3];
+                if let Some((ws, ch)) = &chip {
+                    let gap = (6.0 * scale).round() as i32;
+                    let mut right = w - pad_x;
+                    // Right to left: ✕, Aa, then the languages.
+                    for i in (0..3).rev() {
+                        let cw = ws[i];
+                        if cw == 0 {
+                            continue;
+                        }
+                        let left = (right - cw).max(0);
+                        chip_at[i] = RECT { left, top, right: left + cw, bottom: top + ch };
+                        // A solid plate under the label: clickable even on a see-through strip.
+                        let plate = Mask { w: cw as usize, h: *ch as usize, px: vec![255; (cw * ch) as usize] };
+                        out.push((overlay::Rgb(60, 60, 64), plate, left as usize, top as usize));
+                        if let Some(m) = raster(hdc, &chip_font, labels[i], cw, *ch, DT_CENTER) {
+                            out.push((overlay::Rgb(235, 235, 235), m, left as usize, top as usize));
+                        }
+                        right = left - gap;
+                    }
+                }
+                CHIP.set(chip_at);
+                top += chip_row;
+                let shadow = s.shadow.then(|| ((px_size as f32 / 14.0).round() as usize).max(1));
                 for l in &lines {
                     top += l.gap;
-                    let size = if l.small { ((px_size as f32 * 0.6).round() as i32).max(12) } else { px_size };
-                    if let Some(m) = raster(hdc, &Font::new(size, l.bold), &l.text, inner, l.h) {
+                    if let Some(m) = raster(hdc, &font_of(l), &l.text, inner, l.h, align) {
+                        // The shadow is the same coverage in black, a little down and right, under the text.
+                        if let Some(d) = shadow {
+                            out.push((overlay::Rgb(0, 0, 0), m.clone(), pad_x as usize + d, top as usize + d));
+                        }
                         out.push((l.color, m, pad_x as usize, top as usize));
                     }
                     top += l.h;

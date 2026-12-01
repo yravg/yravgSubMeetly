@@ -361,6 +361,26 @@ fn lines(ui: &mut Ui, st: &mut AppState, area: Rect, state: PageState) {
         st.cmd(Command::CopyCaption);
     }
     right = b.x - PILL_GAP;
+    // The subtitle overlay on or off (also Alt+Shift+O while captions run, and its own ✕).
+    let ov = st.settings.overlay.enabled;
+    let label = if ov { "Overlay on" } else { "Overlay off" };
+    let w = ui.pill_width(label, false, true);
+    let b = Rect::new(right - w, cy - PILL_SMALL / 2.0, w, PILL_SMALL);
+    if ui.pill(wid("live.overlay"), b, label, None, if ov { PillStyle::Primary(st.accent) } else { PillStyle::Utility }).clicked {
+        st.settings.overlay.enabled = !ov;
+        st.cmd(Command::SaveSettings);
+    }
+    right = b.x - PILL_GAP;
+    // Autosave: on, Stop saves the session (a meeting to Minutes, a video as a transcript); off, it is dropped.
+    let save = st.settings.autosave_captions;
+    let label = if save { "Autosave on" } else { "Autosave off" };
+    let w = ui.pill_width(label, false, true);
+    let b = Rect::new(right - w, cy - PILL_SMALL / 2.0, w, PILL_SMALL);
+    if ui.pill(wid("live.autosave"), b, label, None, if save { PillStyle::Utility } else { PillStyle::Primary(palette::ORANGE) }).clicked {
+        st.settings.autosave_captions = !save;
+        st.cmd(Command::SaveSettings);
+    }
+    right = b.x - PILL_GAP;
     right = quick_captions::aa_button(ui, st, right, cy) - PILL_GAP;
     if state == PageState::Needs {
         let label = format!("{waiting} wait on you");
@@ -409,6 +429,7 @@ fn lines(ui: &mut Ui, st: &mut AppState, area: Rect, state: PageState) {
     if !locked {
         let (note, tone) = match st.capture.problem() {
             Some(why) => (why, palette::ORANGE),
+            None if st.capture.running() && !st.settings.autosave_captions => ("Autosave is off: nothing is saved when you stop.", palette::ORANGE),
             None if st.capture.running() => ("Saved when you stop: a meeting as a meeting, a video as a transcript.", palette::TEXT_FAINT),
             None => ("Hold and Unfollow change this view. Start captions listens to the source picked on Live.", palette::TEXT_FAINT),
         };

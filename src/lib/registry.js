@@ -217,7 +217,7 @@ export function pairLabel(key) {
 //                    is tried first at runtime; Opus-MT pair is the fallback)
 export function translationPlan(src, tgt, { dualLine = false, refineTranslation = false } = {}) {
   if (!tgt || src === tgt) return { mode: 'none' };
-  const key = src !== 'auto' && src !== 'en' ? `${src}-${tgt}` : '';
+  const key = src !== 'auto' ? `${src}-${tgt}` : '';
   const pair = key ? MT_PAIRS[key] || null : null;
   const separateMt = dualLine || refineTranslation;
   // Prefer Opus-MT over Whisper speech-translation when we ship a pair (e.g.

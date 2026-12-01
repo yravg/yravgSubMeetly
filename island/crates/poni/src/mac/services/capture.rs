@@ -26,8 +26,9 @@ const REOPEN: Duration = Duration::from_secs(2);
 impl CaptureService {
     /// Start capturing `source`; `src`/`tgt` are the engine's language codes (`auto` detects).
     /// `_mic` is Windows' endpoint id: the Mac reads its default input.
-    pub fn start(sink: EventSink, port: u16, src: String, tgt: String, log: SessionLog, source: Source, _mic: String, latency: Latency) -> std::io::Result<Self> {
-        Self::spawn(sink, port, src, tgt, log, latency, move |c| capture_loop(c, source))
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(sink: EventSink, port: u16, src: String, tgt: String, log: SessionLog, source: Source, _mic: String, latency: Latency, refine: bool, refine_ms: u32) -> std::io::Result<Self> {
+        Self::spawn_with_refine(sink, port, src, tgt, log, latency, refine, refine_ms, move |c| capture_loop(c, source))
     }
 }
 
@@ -43,13 +44,17 @@ fn why(what: &str, e: &MicError) -> String {
 }
 
 fn capture_loop(c: LoopCtx, source: Source) {
-    let LoopCtx { stop, health, slot, wake, level, latency } = c;
+    let LoopCtx { stop, health, slot, wake, level, latency, refine, refine_ms } = c;
     // The microphone first: with Both it sets the pace of the mix.
     let mut devs: Vec<Device> = [source.room().then(Device::mic), source.pc().then(Device::pc)].into_iter().flatten().collect();
     let mut tried: Vec<Option<Instant>> = devs.iter().map(|_| None).collect();
     let mut says: Vec<Option<String>> = devs.iter().map(|_| None).collect();
     let mut mixer = Mixer::default();
-    let mut utter = Utterances::new(super::capture_core::latency_of(latency.load(Ordering::Relaxed)).timing());
+    let mut utter = Utterances::new(super::capture_core::effective_timing(
+        super::capture_core::latency_of(latency.load(Ordering::Relaxed)),
+        refine.load(Ordering::Relaxed),
+        refine_ms.load(Ordering::Relaxed),
+    ));
     let mut stopped = false;
     while !stopped {
         // Open what is not open (or moved to a new default device), at most every REOPEN.
@@ -81,7 +86,11 @@ fn capture_loop(c: LoopCtx, source: Source) {
         } else if let Some(p) = pcm.first() {
             level.store(rms(p).to_bits(), Ordering::Relaxed);
         }
-        utter.set_timing(super::capture_core::latency_of(latency.load(Ordering::Relaxed)).timing());
+        utter.set_timing(super::capture_core::effective_timing(
+            super::capture_core::latency_of(latency.load(Ordering::Relaxed)),
+            refine.load(Ordering::Relaxed),
+            refine_ms.load(Ordering::Relaxed),
+        ));
         let live: Vec<usize> = (0..devs.len()).filter(|&i| !devs[i].moved()).collect();
         let jobs: Vec<Job> = match live.as_slice() {
             [i] => {

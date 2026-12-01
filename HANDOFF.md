@@ -589,3 +589,10 @@ Fitur besar; status per langkah ada di `docs/handoff/pill-meetings.md`, rencana 
 - **Renamed to Kasi by yravg** (owner's choice "Names users see"): the site, brand sheet, icon page and share image say Kasi; bundle ids, data folders, storage keys and the repo keep yravgSubMeetly. The app-side rename (window, tray, pill, About, installer and DMG names) was handed to the Kasi-in-app session.
 - **Showcase = the app as it is.** `site/showcase/island.js` (+ `island.css`) is a replica of the pill drawn from the Rust code (`pill/*.rs`, `pages/*.rs`, `motion.rs`): Paper theme (white) by default, idle Clock/Kasi/Minimal, beats idle, captions, live, minutes, accept, inbox, media, today, fold; `site/showcase/desktop.js` (+ `desktop.css`) draws the Mac (notch, menu bar, Dock) and Windows 11 (taskbar, tray) screens with the pill where the app puts it (Mac: 40 pt from the top at the notch; Windows: top centre) and the subtitle overlay (bottom centre, 80 % width). Test pages: `site/showcase/island-test.html`, `desktop-test.html`.
 - The hero shows a close-up of the top of the screen (pill near 1:1, macOS / Windows switch, beat chips); a new section "On your Mac. On your PC." shows the whole desktop with Meeting / Video / Menu and the subtitle window. The replica needs a unitless `--isl-scale` (main.js sets it from the desktop's `--dsk-pt`); a `px` value collapses its height to 0.
+
+## Island 1.5.1: Refine on the Aa strip, repo guard, industry packs plan (2026-12-01)
+
+- Installed on the laptop: **1.5.1** (`island/dist/Kasi-Setup-1.5.1.exe`, sha256 840ddeba…7cbf), built in `E:\cargo-target\wpagpu` (D: not mounted).
+- Aa strip has a Refine switch; with six chips it falls back to compact labels ("Auto", "EN") when the pill is narrow. Not seen on screen.
+- `.gitignore` + `test/no-recorded-data.test.mjs`: only demo media is tracked; anything recorded goes to `local/`.
+- EPCI industry packs: run under mattpo; state in `docs/handoff/industry-packs.md`. Nothing committed.

@@ -673,24 +673,37 @@ impl App {
             }
             "/transcribe_file_job" => self.start_job(request, &q, lang(&language), task)?,
             "/translate" => {
-                if !self.ml.translate_available() {
-                    return Ok(self.json_response(request, 501, json!({ "error": NO_TRANSLATE })));
-                }
-                let text = String::from_utf8_lossy(&request.body).to_string();
                 let fast = matches!(
                     q.get("fast").map(String::as_str),
                     Some("1" | "true" | "yes")
                 ) && !accurate;
+                let pair_ok = fast && self.ml.pair_downloaded(&src, &tgt);
+                if !pair_ok && !self.ml.translate_available() {
+                    return Ok(self.json_response(request, 501, json!({ "error": NO_TRANSLATE })));
+                }
+                let text = String::from_utf8_lossy(&request.body).to_string();
                 if text.trim().is_empty() {
                     return Ok(self.json_response(request, 200, json!({ "text": "" })));
                 }
-                let out = if fast {
-                    self.ml.translate_fast(&text, &src, &tgt)?
+                let (out, model_id, via) = if fast {
+                    self.ml.translate_fast_with_via(&text, &src, &tgt)?
                 } else {
-                    self.ml
-                        .with_translator(|mt| mt.translate(&text, &src, &tgt, false))?
+                    let model_id = self.ml.translate_id().unwrap_or_default();
+                    let t = self
+                        .ml
+                        .with_translator(|mt| mt.translate(&text, &src, &tgt, false))?;
+                    (t, model_id, "llm")
                 };
-                self.json_response(request, 200, json!({ "text": out, "ms": ms() }))
+                self.json_response(
+                    request,
+                    200,
+                    json!({
+                        "text": out,
+                        "ms": ms(),
+                        "translate_via": via,
+                        "translate_model": model_id,
+                    }),
+                )
             }
             "/translate_refine" => {
                 if !self.ml.translate_available() {
@@ -845,11 +858,13 @@ impl App {
             }
             asr(v)
         };
+        let pair_ready = !accurate && self.ml.pair_downloaded(src, tgt);
         let downloaded = self.ml.translate_downloaded();
         let (mt, state) = draft_translation(
             self.ml.translate_available(),
             downloaded,
             self.ml.translate_loaded(),
+            pair_ready,
             src,
             tgt,
         );
@@ -910,11 +925,14 @@ impl App {
             }
         }
         let mt_start = std::time::Instant::now();
-        let translation = if accurate {
-            self.ml
-                .with_translator(|mt| mt.translate(&source, src, tgt, false))?
+        let (translation, translate_model, translate_via) = if accurate {
+            let model_id = self.ml.translate_id().unwrap_or_default();
+            let t = self
+                .ml
+                .with_translator(|mt| mt.translate(&source, src, tgt, false))?;
+            (t, model_id, "llm")
         } else {
-            self.ml.translate_fast(&source, src, tgt)?
+            self.ml.translate_fast_with_via(&source, src, tgt)?
         };
         let translate_ms = mt_start.elapsed().as_millis() as u64;
         if !interim {
@@ -929,6 +947,8 @@ impl App {
                 "ms": ms(),
                 "asr_ms": asr_ms,
                 "translate_ms": translate_ms,
+                "translate_via": translate_via,
+                "translate_model": translate_model,
                 "translateState": state,
             })),
         ))
@@ -2615,12 +2635,21 @@ fn draft_translation(
     chosen: bool,
     downloaded: bool,
     loaded: bool,
+    pair_ready: bool,
     src: &str,
     tgt: &str,
 ) -> (DraftMt, &'static str) {
     // The island's "translate captions" off: the spoken line only.
     if tgt == "none" {
         return (DraftMt::SourceOnly, "off");
+    }
+    // Same language needs no translation.
+    if src == tgt {
+        return (DraftMt::SourceOnly, "ready");
+    }
+    // A downloaded OPUS-MT pair model translates directly even without the general LLM.
+    if pair_ready {
+        return (DraftMt::Model, "ready");
     }
     let state = match (chosen, downloaded, loaded) {
         (false, ..) => "off",
@@ -2997,38 +3026,47 @@ mod tests {
     #[test]
     fn a_caption_never_waits_for_translation_to_download_or_load() {
         use DraftMt::*;
-        // (chosen, downloaded, loaded) -> state; only a loaded model translates now.
+        // (chosen, downloaded, loaded, pair_ready) -> state; only a loaded LLM or downloaded pair translates now.
         assert_eq!(
-            draft_translation(true, true, true, "de", "en"),
+            draft_translation(true, true, true, false, "de", "en"),
             (Model, "ready")
         );
         assert_eq!(
-            draft_translation(true, true, true, "de", "id"),
+            draft_translation(true, true, true, false, "de", "id"),
             (Model, "ready")
         );
         assert_eq!(
-            draft_translation(true, true, false, "de", "id"),
+            draft_translation(true, true, false, false, "de", "id"),
             (SourceOnly, "loading")
         );
         assert_eq!(
-            draft_translation(true, true, false, "de", "en"),
+            draft_translation(true, true, false, false, "de", "en"),
             (WhisperEnglish, "loading")
         );
         assert_eq!(
-            draft_translation(true, false, false, "de", "id"),
+            draft_translation(true, false, false, false, "de", "id"),
             (SourceOnly, "missing")
         );
         assert_eq!(
-            draft_translation(true, false, false, "auto", "en"),
+            draft_translation(true, false, false, false, "auto", "en"),
             (WhisperEnglish, "missing")
         );
         assert_eq!(
-            draft_translation(false, false, false, "de", "en"),
+            draft_translation(false, false, false, false, "de", "en"),
             (WhisperEnglish, "off")
         );
         assert_eq!(
-            draft_translation(false, false, false, "de", "id"),
+            draft_translation(false, false, false, false, "de", "id"),
             (SourceOnly, "off")
+        );
+        // OPUS-MT pair ready translates directly even when the general LLM is not downloaded or off.
+        assert_eq!(
+            draft_translation(true, false, false, true, "en", "id"),
+            (Model, "ready")
+        );
+        assert_eq!(
+            draft_translation(false, false, false, true, "en", "id"),
+            (Model, "ready")
         );
         assert_eq!(
             (
@@ -3040,13 +3078,13 @@ mod tests {
         );
         // The island asked for the spoken line only.
         assert_eq!(
-            draft_translation(true, true, true, "de", "none"),
+            draft_translation(true, true, true, true, "de", "none"),
             (SourceOnly, "off")
         );
         // English speech to English needs no translation.
         assert_eq!(
-            draft_translation(true, false, false, "en", "en"),
-            (SourceOnly, "missing")
+            draft_translation(true, false, false, false, "en", "en"),
+            (SourceOnly, "ready")
         );
     }
 

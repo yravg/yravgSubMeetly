@@ -148,6 +148,8 @@ pub enum Command {
     HelperPost(String),
     /// Save this meeting (its id) as `docx`, `pdf` or `markdown` in Documents (the engine writes it).
     ExportNote(String, &'static str),
+    /// Delete this meeting (its id) from the engine's notes, after the page's Confirm.
+    DeleteNote(String),
     /// A kept transcript (this id) becomes a meeting (PMM-015).
     SaveAsMeeting(String),
     /// Ask the helper again now.

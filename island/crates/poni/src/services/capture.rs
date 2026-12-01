@@ -21,9 +21,8 @@ use crate::services::audio::{device_id, ComApartment};
 use poni_core::capture::{Mixer, Pipeline, Source};
 use poni_core::helper;
 use poni_core::utterance::{Latency, Utterances};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
@@ -45,10 +44,11 @@ const DEVICE_CHECK: Duration = Duration::from_secs(2);
 impl CaptureService {
     /// Start capturing `source` (`mic`: a capture endpoint id, empty for Windows' default);
     /// `src`/`tgt` are the engine's language codes (`auto` detects).
-    pub fn start(sink: EventSink, port: u16, src: String, tgt: String, log: SessionLog, source: Source, mic: String, latency: Latency) -> std::io::Result<Self> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(sink: EventSink, port: u16, src: String, tgt: String, log: SessionLog, source: Source, mic: String, latency: Latency, refine: bool, refine_ms: u32) -> std::io::Result<Self> {
         // The mic first: with Both it sets the pace of the mix.
         let flows: Vec<Flow> = [source.room().then_some(Flow::Mic(mic)), source.pc().then_some(Flow::Pc)].into_iter().flatten().collect();
-        Self::spawn(sink, port, src, tgt, log, latency, move |c| capture_loop(c.stop, c.health, c.slot, c.wake, flows, c.level, c.latency))
+        Self::spawn_with_refine(sink, port, src, tgt, log, latency, refine, refine_ms, move |c| capture_loop(c, flows))
     }
 }
 
@@ -180,7 +180,8 @@ unsafe fn describe(fmt: *const WAVEFORMATEX) -> (u32, usize, bool) {
     (f.nSamplesPerSec, f.nChannels.max(1) as usize, float)
 }
 
-fn capture_loop(stop: Receiver<()>, health: Arc<Health>, slot: Slot, wake: Sender<()>, flows: Vec<Flow>, level: Arc<AtomicU32>, latency: Arc<AtomicU8>) {
+fn capture_loop(c: super::capture_core::LoopCtx, flows: Vec<Flow>) {
+    let super::capture_core::LoopCtx { stop, health, slot, wake, level, latency, refine, refine_ms } = c;
     let com = ComApartment::enter_mta();
     if !com.initialized {
         health.fail("Windows audio could not be started on this thread.".into());
@@ -203,7 +204,11 @@ fn capture_loop(stop: Receiver<()>, health: Arc<Health>, slot: Slot, wake: Sende
     let mut sessions: Vec<Option<Session>> = flows.iter().map(|_| None).collect();
     let mut mixer = Mixer::default();
     // One source: the utterance buffer (PMM-025). Both keeps the mixer's windows, each a final line.
-    let mut utter = Utterances::new(latency_of(latency.load(Ordering::Relaxed)).timing());
+    let mut utter = Utterances::new(super::capture_core::effective_timing(
+        latency_of(latency.load(Ordering::Relaxed)),
+        refine.load(Ordering::Relaxed),
+        refine_ms.load(Ordering::Relaxed),
+    ));
     let mut checked = Instant::now();
     while !stopped.load(Ordering::Relaxed) {
         if let Some(i) = sessions.iter().position(Option::is_none) {
@@ -251,7 +256,11 @@ fn capture_loop(stop: Receiver<()>, health: Arc<Health>, slot: Slot, wake: Sende
         if matches!(flows[0], Flow::Mic(_)) && !read[0].is_empty() {
             level.store(poni_core::capture::rms(&read[0]).to_bits(), Ordering::Relaxed);
         }
-        utter.set_timing(latency_of(latency.load(Ordering::Relaxed)).timing());
+        utter.set_timing(super::capture_core::effective_timing(
+            latency_of(latency.load(Ordering::Relaxed)),
+            refine.load(Ordering::Relaxed),
+            refine_ms.load(Ordering::Relaxed),
+        ));
         let jobs: Vec<Job> = match sessions.as_mut_slice() {
             [Some(s)] => {
                 let mono = s.pipeline.mono(&read[0]);
@@ -338,7 +347,7 @@ mod tests {
         let (tx, rx) = channel();
         let sink = EventSink::new(tx, crate::events::SendHwnd::new(windows::Win32::Foundation::HWND::default()));
         let log = SessionLog::default();
-        let svc = CaptureService::start(sink, port, "auto".into(), "en".into(), log.clone(), source, std::env::var("PONI_TEST_MIC").unwrap_or_default(), Latency::default()).unwrap();
+        let svc = CaptureService::start(sink, port, "auto".into(), "en".into(), log.clone(), source, std::env::var("PONI_TEST_MIC").unwrap_or_default(), Latency::default(), true, poni_core::capture::REFINE_MS_DEFAULT).unwrap();
         let t0 = std::time::Instant::now();
         let (mut heard, mut states, mut peak) = (0, Vec::new(), 0f32);
         while t0.elapsed() < Duration::from_secs(40) {

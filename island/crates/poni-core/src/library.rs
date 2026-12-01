@@ -133,6 +133,16 @@ fn pair_langs(id: &str) -> Option<(&str, &str)> {
     id.rsplit('/').next()?.strip_prefix("opus-mt-")?.split_once('-')
 }
 
+/// The OPUS-MT fast pair in the catalog for `src -> tgt`, if the engine offers one.
+pub fn offered_pair<'a>(m: &'a Models, src: &str, tgt: &str) -> Option<&'a Choice> {
+    m.pairs.iter().find(|c| pair_langs(&c.id) == Some((src, tgt)))
+}
+
+/// The downloaded OPUS-MT fast pair that serves `src -> tgt` right now, if any.
+pub fn active_pair<'a>(m: &'a Models, src: &str, tgt: &str) -> Option<&'a Choice> {
+    offered_pair(m, src, tgt).filter(|c| c.st.downloaded)
+}
+
 impl Entry<'_> {
     pub fn kind(&self) -> &'static str {
         match (self.pair, self.c.kind) {
@@ -154,8 +164,22 @@ impl Entry<'_> {
         !self.pair && m.selected(self.c.kind).as_deref() == Some(self.c.id.as_str())
     }
 
+    /// True when this is a downloaded OPUS-MT fast pair matching the current spoken -> target languages.
+    pub fn pair_active(&self, src: &str, tgt: &str) -> bool {
+        self.pair && self.c.st.downloaded && pair_langs(&self.c.id) == Some((src, tgt))
+    }
+
     /// The state: on device with its size, not downloaded (about N), downloading, failed.
     pub fn state(&self, m: &Models) -> String {
+        self.state_inner(m, false)
+    }
+
+    /// Like [`Self::state`], but marks a downloaded OPUS-MT pair matching `src -> tgt` as in use.
+    pub fn state_for(&self, m: &Models, src: &str, tgt: &str) -> String {
+        self.state_inner(m, self.pair_active(src, tgt))
+    }
+
+    fn state_inner(&self, m: &Models, pair_active: bool) -> String {
         let (c, st) = (self.c, &self.c.st);
         if m.removing.as_deref() == Some(c.id.as_str()) {
             return "Deleting…".into();
@@ -170,9 +194,10 @@ impl Entry<'_> {
         if let Some(e) = &st.error {
             return format!("Failed: {e}");
         }
-        match (st.downloaded, self.in_use(m)) {
-            (true, true) => format!("In use · downloaded, {}", fmt_bytes(st.bytes)),
-            (true, false) => format!("Downloaded, {}", fmt_bytes(st.bytes)),
+        match (st.downloaded, self.in_use(m), pair_active) {
+            (true, true, _) => format!("In use · downloaded, {}", fmt_bytes(st.bytes)),
+            (true, false, true) => format!("In use (fast pair) · downloaded, {}", fmt_bytes(st.bytes)),
+            (true, false, false) => format!("Downloaded, {}", fmt_bytes(st.bytes)),
             _ if st.partial > 0 => format!("Part downloaded, {} of about {}", fmt_bytes(st.partial), fmt_bytes(c.approx_bytes)),
             _ => format!("Not downloaded, about {}", fmt_bytes(c.approx_bytes)),
         }
@@ -181,6 +206,11 @@ impl Entry<'_> {
     /// The line under the name: kind · languages · state.
     pub fn sub(&self, m: &Models) -> String {
         format!("{} · {} · {}", self.kind(), self.languages(), self.state(m))
+    }
+
+    /// Like [`Self::sub`], showing "In use (fast pair)" when this pair serves `src -> tgt`.
+    pub fn sub_for(&self, m: &Models, src: &str, tgt: &str) -> String {
+        format!("{} · {} · {}", self.kind(), self.languages(), self.state_for(m, src, tgt))
     }
 
     /// The buttons that make sense now. Never Delete for the model in use.

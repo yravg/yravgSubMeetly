@@ -16,6 +16,8 @@ const EVERY: Duration = Duration::from_millis(2500);
 enum Msg {
     /// `POST /notes` with this body, then ask again.
     Post(String),
+    /// `DELETE /notes/<id>`, then ask again.
+    Delete(String),
     /// `POST /ui-prefs` (the languages), then ask again.
     Prefs(String),
     /// Ask now.
@@ -49,6 +51,14 @@ impl HelperService {
                         if let Err(e) = helper::post_note(port, &body) {
                             sink.send(AppEvent::Log(format!("helper: {e}")));
                             sink.send(AppEvent::HelperNotice(e));
+                        }
+                        ask(&sink);
+                    }
+                    Ok(Msg::Delete(id)) => {
+                        // Success shows as the meeting leaving the list.
+                        if let Err(e) = helper::delete_note(port, &id) {
+                            sink.send(AppEvent::Log(format!("helper: delete {id}: {e}")));
+                            sink.send(AppEvent::HelperNotice(format!("Not deleted: {e}")));
                         }
                         ask(&sink);
                     }
@@ -88,6 +98,10 @@ impl HelperService {
 
     pub fn post(&self, body: String) {
         let _ = self.tx.send(Msg::Post(body));
+    }
+
+    pub fn delete(&self, id: String) {
+        let _ = self.tx.send(Msg::Delete(id));
     }
 
     pub fn post_prefs(&self, body: String) {

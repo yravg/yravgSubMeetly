@@ -56,3 +56,28 @@ qa/evidence/*
 # Rust build output of the island
 island/target/
 island/build/
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
+# Recorded or downloaded on this computer: never commit. Meeting audio, test sets, captions
+# and exports go in local/. Only demo media in the folders allowed below reaches GitHub;
+# test/no-recorded-data.test.mjs fails if anything else is tracked (even with git add -f).
+local/
+recordings/
+*.mp3
+*.m4a
+*.webm
+*.ogg
+*.flac
+*.opus
+*.mp4
+*.mkv
+*.mov
+*.srt
+*.vtt
+!test/samples/cc0/**
+!island/crates/poni-core/tests/fixtures/**
+!island/addons/**
+
+# mattpo local tickets (published only when the owner asks)
+.scratch/

@@ -3286,6 +3286,11 @@ impl App {
                         h.post(body);
                     }
                 }
+                Command::DeleteNote(id) => {
+                    if let Some(h) = &self.helper_link {
+                        h.delete(id);
+                    }
+                }
                 Command::ExportCsv(id) => services::export::csv(self.sink.clone(), poni_core::helper::configured_port(), id, crate::paths::media_downloads_dir()),
                 // Pausing a translation is the island's own captions' (Windows); the Mac app has no
                 // capture of its own, so there is nothing running to pause.

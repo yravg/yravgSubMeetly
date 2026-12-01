@@ -36,6 +36,82 @@ impl Show {
     }
 }
 
+/// Where the text sits across the strip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl Align {
+    pub const ALL: [Align; 3] = [Align::Left, Align::Center, Align::Right];
+    pub fn label(self) -> &'static str {
+        match self {
+            Align::Left => "Left",
+            Align::Center => "Centre",
+            Align::Right => "Right",
+        }
+    }
+}
+
+/// The typeface (fonts every Windows and Mac has).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Face {
+    #[default]
+    SegoeUi,
+    Arial,
+    Verdana,
+    Tahoma,
+    Georgia,
+    Consolas,
+}
+
+impl Face {
+    pub const ALL: [Face; 6] = [Face::SegoeUi, Face::Arial, Face::Verdana, Face::Tahoma, Face::Georgia, Face::Consolas];
+    /// The family name the system knows it by (also its label).
+    pub fn family(self) -> &'static str {
+        match self {
+            Face::SegoeUi => "Segoe UI",
+            Face::Arial => "Arial",
+            Face::Verdana => "Verdana",
+            Face::Tahoma => "Tahoma",
+            Face::Georgia => "Georgia",
+            Face::Consolas => "Consolas",
+        }
+    }
+}
+
+/// Where the strip goes when picked from its menu (a drag puts it anywhere).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Top,
+    Middle,
+    Bottom,
+}
+
+impl Spot {
+    pub const ALL: [Spot; 3] = [Spot::Top, Spot::Middle, Spot::Bottom];
+    pub fn label(self) -> &'static str {
+        match self {
+            Spot::Top => "Top of the screen",
+            Spot::Middle => "Middle",
+            Spot::Bottom => "Bottom (default)",
+        }
+    }
+    /// What `OverlaySettings::spot` keeps for it (`place` keeps the strip on the screen).
+    pub fn share(self) -> Option<(f32, f32)> {
+        match self {
+            Spot::Top => Some((0.5, 0.0)),
+            Spot::Middle => Some((0.5, 0.6)),
+            Spot::Bottom => None,
+        }
+    }
+}
+
 /// An sRGB colour as the person picks it; text is always opaque, the background's opacity is its own number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -73,6 +149,14 @@ pub const FONT_MIN: u32 = 12;
 pub const FONT_MAX: u32 = 72;
 pub const SENTENCES_MIN: u32 = 1;
 pub const SENTENCES_MAX: u32 = 6;
+pub const WIDTH_MIN: u32 = 30;
+pub const WIDTH_MAX: u32 = 100;
+/// The menu's choices (any number in range works from the file).
+pub const SIZE_PRESETS: [u32; 7] = [16, 20, 26, 32, 40, 48, 60];
+pub const OPACITY_PRESETS: [u32; 6] = [0, 25, 50, 70, 85, 100];
+pub const WIDTH_PRESETS: [u32; 4] = [40, 60, 80, 100];
+pub const HIDE_AFTER_PRESETS: [u32; 4] = [0, 5, 10, 30];
+pub const HIDE_AFTER_MAX: u32 = 600;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -94,6 +178,18 @@ pub struct OverlaySettings {
     /// Where the person dragged it: the strip's centre as a share of the screen's width and its bottom
     /// edge as a share of its height. None: bottom-centre.
     pub spot: Option<(f32, f32)>,
+    pub face: Face,
+    /// Every line bold (off: the original medium, the translation semibold).
+    pub bold: bool,
+    /// A dark shadow under the text, so it reads over a see-through or bright background.
+    pub shadow: bool,
+    pub align: Align,
+    /// The strip's width as a share of the screen (percent; capped on ultrawide screens).
+    pub width_pct: u32,
+    /// Each sentence's translation above its original.
+    pub translation_first: bool,
+    /// The strip steps aside after this many seconds without a new caption (0: it stays).
+    pub hide_after_s: u32,
 }
 
 impl Default for OverlaySettings {
@@ -109,6 +205,13 @@ impl Default for OverlaySettings {
             show: Show::Both,
             click_through: false,
             spot: None,
+            face: Face::SegoeUi,
+            bold: false,
+            shadow: false,
+            align: Align::Center,
+            width_pct: 80,
+            translation_first: false,
+            hide_after_s: 0,
         }
     }
 }
@@ -120,6 +223,8 @@ impl OverlaySettings {
         self.font_size = self.font_size.clamp(FONT_MIN, FONT_MAX);
         self.sentences = self.sentences.clamp(SENTENCES_MIN, SENTENCES_MAX);
         self.spot = self.spot.map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+        self.width_pct = self.width_pct.clamp(WIDTH_MIN, WIDTH_MAX);
+        self.hide_after_s = self.hide_after_s.min(HIDE_AFTER_MAX);
         self
     }
     pub fn background_alpha(&self) -> f32 {
@@ -145,7 +250,10 @@ pub fn visible(lines: &[Sentence], s: &OverlaySettings) -> Vec<Sentence> {
         .iter()
         .rev()
         .filter_map(|l| {
-            let (original, translation) = (l.original.trim(), l.translation.trim());
+            let (original, mut translation) = (l.original.trim(), l.translation.trim());
+            if translation.to_lowercase() == original.to_lowercase() {
+                translation = "";
+            }
             let (o, t) = match s.show {
                 Show::Both => (original, translation),
                 Show::Original => (original, ""),
@@ -200,9 +308,15 @@ pub fn wrap(text: &str, max_w: f32, char_w: f32) -> Vec<String> {
     lines
 }
 
-/// The strip's width: most of the screen, but never a ribbon across an ultrawide one.
-pub fn strip_width(screen_w: f32) -> f32 {
-    (screen_w * 0.8).min(1400.0).max(320.0).min(screen_w)
+/// The strip's width: `pct` of the screen, but never a ribbon across an ultrawide one.
+pub fn strip_width(screen_w: f32, pct: u32) -> f32 {
+    let share = pct.clamp(WIDTH_MIN, WIDTH_MAX) as f32 / 100.0;
+    (screen_w * share).min(1400.0 * share / 0.8).max(320.0).min(screen_w)
+}
+
+/// The strip steps aside: `hide_after_s` is set and nothing new came for that long.
+pub fn quiet(now: f64, changed_at: f64, hide_after_s: u32) -> bool {
+    hide_after_s > 0 && now - changed_at >= hide_after_s as f64
 }
 
 /// Padding around the text, and the gap above the screen's bottom edge, in points.
@@ -367,6 +481,17 @@ mod tests {
     }
 
     #[test]
+    fn a_translation_that_repeats_the_original_is_shown_once() {
+        // Same spoken and translation language (or Auto hearing the target): no double line.
+        let lines = [s("Hello there", " hello there ")];
+        let mut st = OverlaySettings::default();
+        let v = visible(&lines, &st);
+        assert_eq!((v[0].original.as_str(), v[0].translation.as_str()), ("Hello there", ""));
+        st.show = Show::Translation;
+        assert_eq!(visible(&lines, &st)[0].original, "Hello there");
+    }
+
+    #[test]
     fn wrap_breaks_at_words_and_at_long_words() {
         assert_eq!(wrap("aaa bbb ccc", 7.0, 1.0), ["aaa bbb", "ccc"]);
         assert_eq!(wrap("abcdefghij", 4.0, 1.0), ["abcd", "efgh", "ij"]);
@@ -427,5 +552,40 @@ mod tests {
         let px = compose_bgra(20, 20, Rgb(0, 0, 0), 1.0, 10.0, &[]);
         assert_eq!(px[3], 0);
         assert_eq!(px[(10 * 20 + 10) * 4 + 3], 255);
+    }
+
+    #[test]
+    fn new_look_settings_default_to_the_old_strip_and_stay_in_range() {
+        let old: OverlaySettings = serde_json::from_str(r#"{"enabled":true,"font_size":30}"#).unwrap();
+        assert_eq!((old.face, old.bold, old.shadow, old.align, old.width_pct, old.translation_first, old.hide_after_s), (Face::SegoeUi, false, false, Align::Center, 80, false, 0));
+        let wild = OverlaySettings { width_pct: 5, hide_after_s: 99_999, ..Default::default() }.sanitized();
+        assert_eq!((wild.width_pct, wild.hide_after_s), (WIDTH_MIN, HIDE_AFTER_MAX));
+        let s: OverlaySettings = serde_json::from_str(r#"{"face":"georgia","align":"right"}"#).unwrap();
+        assert_eq!((s.face.family(), s.align), ("Georgia", Align::Right));
+    }
+
+    #[test]
+    fn width_follows_the_share_and_80_percent_is_the_old_width() {
+        assert_eq!(strip_width(1000.0, 80), 800.0);
+        assert_eq!(strip_width(1000.0, 100), 1000.0);
+        assert_eq!(strip_width(1000.0, 40), 400.0);
+        assert_eq!(strip_width(3440.0, 80), 1400.0, "ultrawide stays capped as before");
+        assert_eq!(strip_width(300.0, 40), 300.0, "never wider than the screen");
+    }
+
+    #[test]
+    fn quiet_only_when_asked_and_after_the_wait() {
+        assert!(!quiet(100.0, 0.0, 0), "0 keeps the strip up");
+        assert!(!quiet(9.0, 0.0, 10));
+        assert!(quiet(10.0, 0.0, 10));
+    }
+
+    #[test]
+    fn spots_put_the_strip_top_middle_or_back_to_default() {
+        let screen = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        assert_eq!(place(screen, 500.0, 100.0, Spot::Top.share()).y, 0.0);
+        assert_eq!(Spot::Bottom.share(), None);
+        let m = place(screen, 500.0, 100.0, Spot::Middle.share());
+        assert!(m.y > 300.0 && m.y < 500.0);
     }
 }

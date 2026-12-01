@@ -130,29 +130,6 @@ pub fn norm_lang(value: Option<&str>, fallback: &str) -> String {
     fallback.to_string()
 }
 
-/// `_clip_fast_text`: at most 120 chars, cut at the last space.
-pub fn clip_fast_text(text: &str) -> String {
-    let text = text.trim();
-    let limit = 120;
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-    let cut: String = text.chars().take(limit).collect();
-    let cut = match cut.rfind(' ') {
-        Some(i) => cut[..i].trim().to_string(),
-        None => cut.trim().to_string(),
-    };
-    if cut.is_empty() {
-        text.chars()
-            .take(limit)
-            .collect::<String>()
-            .trim()
-            .to_string()
-    } else {
-        cut
-    }
-}
-
 /// The sentence that pins the output language. Qwen2.5-0.5B ignores a bare "X → Y" and
 /// answers in English for a non-English source, so say what the answer must not be.
 fn answer_in(src: &str, tgt: &str) -> String {
@@ -182,8 +159,10 @@ pub fn translate_prompt(text: &str, src: &str, tgt: &str, fast: bool) -> (String
                 lang_name(tgt),
                 lang_name(tgt)
             ),
-            clip_fast_text(text),
-            24,
+            text.trim().to_string(),
+            // The decode stops at end of sentence; the cap only has to fit the longest caption
+            // (about one token per source character covers Thai and Japanese output).
+            text.trim().chars().count().clamp(48, 256),
         )
     } else {
         (
@@ -521,7 +500,12 @@ mod tests {
             system,
             "You translate English subtitles into Japanese. Always answer in Japanese, never in English. Output ONLY the Japanese translation, concise."
         );
-        assert_eq!((user.as_str(), max), ("hello", 24));
+        assert_eq!((user.as_str(), max), ("hello", 48));
+        // A live caption is never cut: the whole sentence goes in and the cap grows with it.
+        let long = "word ".repeat(40);
+        let (_, user, max) = translate_prompt(&long, "en", "th", true);
+        assert_eq!((user.as_str(), max), (long.trim(), 199));
+        assert_eq!(translate_prompt(&"w".repeat(900), "en", "th", true).2, 256);
         let (system, _, max) = translate_prompt("hi", "auto", "id", false);
         assert!(system.starts_with(
             "You are a professional subtitle translator. Translate the user's text from the source language to Indonesian. Always answer in Indonesian, never in English. Keep it natural"
@@ -532,9 +516,6 @@ mod tests {
             user,
             "Complete source:\nfull\n\nDraft translation (may be incomplete or wrong):\n(none)\n\nFinal translation:"
         );
-        let long = "word ".repeat(40);
-        let clipped = clip_fast_text(&long);
-        assert!(clipped.len() <= 120 && clipped.ends_with("word"));
         assert_eq!(first_line("  Halo dunia\nnote: x "), "Halo dunia");
     }
 

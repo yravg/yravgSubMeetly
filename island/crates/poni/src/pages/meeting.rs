@@ -115,6 +115,28 @@ pub fn draw(ui: &mut Ui, st: &mut AppState, area: Rect) {
         }
         px = b.x;
     }
+    // Delete the meeting: a second press (Confirm delete) deletes, Keep backs out; it cannot be undone.
+    let asked = st.records.confirm_delete.as_deref() == Some(note.id.as_str());
+    let (label, style) = if asked { ("Confirm delete", PillStyle::Primary(palette::ORANGE)) } else { ("Delete", PillStyle::Utility) };
+    let w = ui.pill_width(label, false, true);
+    let b = Rect::new(px - PILL_GAP - w, cy - PILL_SMALL / 2.0, w, PILL_SMALL);
+    if ui.pill(wid("meeting.delete"), b, label, None, style).clicked {
+        if asked {
+            st.records.confirm_delete = None;
+            st.cmd(Command::DeleteNote(note.id.clone()));
+        } else {
+            st.records.confirm_delete = Some(note.id.clone());
+        }
+    }
+    px = b.x;
+    if asked {
+        let w = ui.pill_width("Keep", false, true);
+        let k = Rect::new(px - PILL_GAP - w, cy - PILL_SMALL / 2.0, w, PILL_SMALL);
+        if ui.pill(wid("meeting.keep"), k, "Keep", None, PillStyle::Neutral).clicked {
+            st.records.confirm_delete = None;
+        }
+        px = k.x;
+    }
     let title = if note.date.is_empty() { note.title.clone() } else { format!("{} \u{b7} {}", note.title, note.date) };
     // A meeting held in the room around the laptop (Live, PMM-020): tagged "In-room".
     let tag = if transcript { Some("Video") } else { poni_core::meeting_doc::is_in_room(&note.raw).then_some("In-room") };

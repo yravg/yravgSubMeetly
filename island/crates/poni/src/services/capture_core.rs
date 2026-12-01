@@ -8,7 +8,7 @@ use crate::events::{AppEvent, EventSink};
 use poni_core::capture::{pcm_bytes, CaptureState, Side};
 use poni_core::helper;
 use poni_core::utterance::{replaces, Latency};
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -24,13 +24,16 @@ const STOP_TIMEOUT: Duration = Duration::from_millis(800);
 pub struct Log {
     start: Option<Instant>,
     lines: Vec<helper::Line>,
-    /// The utterance still being spoken (PMM-025): its text so far, shown after the kept lines and
-    /// replaced by the next interim or, at last, by the line that is kept. Never saved, never counted.
-    interim: Option<String>,
+    /// The utterance still being spoken (PMM-025): its text so far (and live translation when
+    /// Refine is on), shown after the kept lines and replaced by the next interim or, at last, by
+    /// the line that is kept. Never saved, never counted.
+    interim: Option<(String, String)>,
     /// How long each kept line took to come back (the latency readout), aligned with `lines`.
     ms: Vec<Option<u32>>,
     /// Heard by the person's cloud speech service (the "cloud" mark), aligned with `lines`.
     cloud: Vec<bool>,
+    /// The translation engine and model id that answered the most recent caption, if any.
+    last_translate: Option<(String, String)>,
 }
 
 pub type SessionLog = Arc<Mutex<Log>>;
@@ -74,12 +77,35 @@ impl Log {
 
     /// The interim, but only when it differs from what is shown: true when it changed.
     pub(crate) fn set_interim_if_changed(&mut self, text: Option<String>) -> bool {
-        let text = text.filter(|t| !t.trim().is_empty());
-        if self.interim == text {
+        let next = text.filter(|t| !t.trim().is_empty()).map(|t| (t, String::new()));
+        if self.interim == next {
             return false;
         }
-        self.interim = text;
+        self.interim = next;
         true
+    }
+
+    /// Replaces the translation of a finalized line (after `/translate_refine` completes).
+    pub(crate) fn refine_line(&mut self, idx: usize, translation: String) -> bool {
+        if let Some(line) = self.lines.get_mut(idx) {
+            if !translation.trim().is_empty() && line.translation != translation {
+                line.translation = translation;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Records which translation engine and model answered the latest caption.
+    pub(crate) fn set_last_translate(&mut self, via: String, model: String) {
+        if !via.is_empty() {
+            self.last_translate = Some((via, model));
+        }
+    }
+
+    /// The `(via, model)` that produced the most recent translation, if any.
+    pub fn last_translate(&self) -> Option<(String, String)> {
+        self.last_translate.clone()
     }
 
     /// How long the newest kept line took (the readout "[ 820 ms ]").
@@ -117,16 +143,21 @@ impl Log {
 
     /// The utterance so far; `None` (or empty) when the engine heard nothing in it.
     fn set_interim(&mut self, text: Option<String>) {
-        self.interim = text.filter(|t| !t.trim().is_empty());
+        self.set_interim_translated(text, String::new());
+    }
+
+    /// The utterance so far with an optional live parallel translation.
+    fn set_interim_translated(&mut self, text: Option<String>, translation: String) {
+        self.interim = text.filter(|t| !t.trim().is_empty()).map(|t| (t, translation));
     }
 
     /// How many lines the session has, and its newest `n` (oldest first): the Meeting tab's view,
     /// with the interim, when there is one, as the last of them (it is not one of the lines counted).
     pub fn tail(&self, n: usize) -> (usize, Vec<helper::Line>) {
         let mut out = self.lines[self.lines.len().saturating_sub(n)..].to_vec();
-        if let Some(text) = &self.interim {
+        if let Some((text, tr)) = &self.interim {
             let now = self.start.map_or(0.0, |s| s.elapsed().as_secs_f64());
-            out.push(helper::Line { t0: now, t1: now, source: text.clone(), translation: String::new(), speaker: String::new() });
+            out.push(helper::Line { t0: now, t1: now, source: text.clone(), translation: tr.clone(), speaker: String::new() });
             if out.len() > n {
                 out.remove(0);
             }
@@ -249,6 +280,10 @@ pub struct CaptureService {
     level: Arc<AtomicU32>,
     /// The Latency mode (its place in `Latency::ALL`): its timing shapes the next utterance.
     latency: Arc<AtomicU8>,
+    /// Live parallel translation + semantic refinement on phrase finish.
+    refine: Arc<AtomicBool>,
+    /// How often (in ms) live parallel translation updates while speaking.
+    refine_ms: Arc<AtomicU32>,
 }
 
 pub fn latency_of(n: u8) -> Latency {
@@ -259,6 +294,16 @@ pub fn latency_index(l: Latency) -> u8 {
     Latency::ALL.iter().position(|x| *x == l).unwrap_or(1) as u8
 }
 
+/// The active utterance timing: when Refine is enabled, `refine_ms` controls how often live
+/// parallel translations fire during speech; otherwise the Latency preset's timing is used.
+pub fn effective_timing(latency: Latency, refine: bool, refine_ms: u32) -> poni_core::utterance::Timing {
+    let mut t = latency.timing();
+    if refine {
+        t.interim_s = refine_ms.clamp(poni_core::capture::REFINE_MS_MIN, poni_core::capture::REFINE_MS_MAX) as f32 / 1000.0;
+    }
+    t
+}
+
 /// What the platform's device loop gets: its stop signal and the places its audio goes.
 pub struct LoopCtx {
     pub stop: Receiver<()>,
@@ -267,12 +312,30 @@ pub struct LoopCtx {
     pub wake: Sender<()>,
     pub level: Arc<AtomicU32>,
     pub latency: Arc<AtomicU8>,
+    pub refine: Arc<AtomicBool>,
+    pub refine_ms: Arc<AtomicU32>,
 }
 
 impl CaptureService {
     /// Start the poster and `run` (the platform's device loop, on the `poni-capture` thread).
     /// `src`/`tgt` are the engine's language codes (`auto` detects).
     pub fn spawn(sink: EventSink, port: u16, src: String, tgt: String, log: SessionLog, latency: Latency, run: impl FnOnce(LoopCtx) + Send + 'static) -> std::io::Result<Self> {
+        Self::spawn_with_refine(sink, port, src, tgt, log, latency, true, poni_core::capture::REFINE_MS_DEFAULT, run)
+    }
+
+    /// Like [`Self::spawn`], with explicit initial Refine toggle and live update interval (ms).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_refine(
+        sink: EventSink,
+        port: u16,
+        src: String,
+        tgt: String,
+        log: SessionLog,
+        latency: Latency,
+        refine_on: bool,
+        refine_interval_ms: u32,
+        run: impl FnOnce(LoopCtx) + Send + 'static,
+    ) -> std::io::Result<Self> {
         let health = Arc::new(Health { sink: sink.clone(), st: Mutex::new(HealthState { sent: Some(CaptureState::On), ..Default::default() }) });
         let slot: Slot = Arc::default();
         let level = Arc::new(AtomicU32::new(0));
@@ -281,20 +344,28 @@ impl CaptureService {
         let (done_tx, done) = channel::<()>();
 
         let langs = Arc::new(Mutex::new((src, tgt)));
-        let (h, s, l) = (health.clone(), slot.clone(), langs.clone());
-        std::thread::Builder::new().name("poni-capture-post".into()).spawn(move || post_loop(port, l, wake_rx, s, h, log))?;
+        let refine = Arc::new(AtomicBool::new(refine_on));
+        let refine_ms = Arc::new(AtomicU32::new(refine_interval_ms));
+        let (h, s, l, r_flag) = (health.clone(), slot.clone(), langs.clone(), refine.clone());
+        std::thread::Builder::new().name("poni-capture-post".into()).spawn(move || post_loop(port, l, r_flag, wake_rx, s, h, log))?;
         let mode = Arc::new(AtomicU8::new(latency_index(latency)));
-        let ctx = LoopCtx { stop: rx, health: health.clone(), slot, wake: wake_tx, level: level.clone(), latency: mode.clone() };
+        let ctx = LoopCtx { stop: rx, health: health.clone(), slot, wake: wake_tx, level: level.clone(), latency: mode.clone(), refine: refine.clone(), refine_ms: refine_ms.clone() };
         let thread = std::thread::Builder::new().name("poni-capture".into()).spawn(move || {
             run(ctx);
             let _ = done_tx.send(());
         })?;
-        Ok(Self { tx, done, thread: Some(thread), health, langs, level, latency: mode })
+        Ok(Self { tx, done, thread: Some(thread), health, langs, level, latency: mode, refine, refine_ms })
     }
 
     /// A new Latency mode: the next utterance is cut with its timing, with no restart.
     pub fn set_latency(&self, latency: Latency) {
         self.latency.store(latency_index(latency), Ordering::Relaxed);
+    }
+
+    /// Updates the live Refine toggle and update speed (ms) without restarting capture.
+    pub fn set_refine(&self, on: bool, interval_ms: u32) {
+        self.refine.store(on, Ordering::Relaxed);
+        self.refine_ms.store(interval_ms, Ordering::Relaxed);
     }
 
     /// The microphone's RMS level now (0 without one).
@@ -429,7 +500,7 @@ pub fn offer(slot: &Slot, wake: &Sender<()>, job: Job) {
     }
 }
 
-fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, wake: Receiver<()>, slot: Slot, health: Arc<Health>, log: SessionLog) {
+fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, refine: Arc<AtomicBool>, wake: Receiver<()>, slot: Slot, health: Arc<Health>, log: SessionLog) {
     // The engine never downloads by itself: without the speech model a /draft answers 409. So the
     // window is not even sent while /models says it is not there, and a 409 closes the gate until
     // it says it is (a download the person pressed). The translation model is not a gate: the
@@ -446,13 +517,14 @@ fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, wake: Receiver<()>,
         }
         let Some(Job { audio: window, side, who, last }) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else { continue };
         let (src, tgt) = langs.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (src, tgt) = (src.as_str(), tgt.as_str());
+        let (src_s, tgt_s) = (src.as_str(), tgt.as_str());
+        let refine_on = refine.load(Ordering::Relaxed);
         if !speech.open(|| speech_on_disk(port)) {
             health.engine(Some(poni_core::capture::SPEECH_MISSING.into()));
             continue;
         }
         let asked = Instant::now();
-        let answer = helper::post_draft(port, src, tgt, !last, &pcm_bytes(&window));
+        let answer = helper::post_draft_with(port, src_s, tgt_s, !last, refine_on, &pcm_bytes(&window));
         // The log is locked before the check: Stop sets `stopped` before it takes the session from
         // this log, so an answer kept here is saved with this session and never lands in the next.
         let mut l = log.lock().unwrap_or_else(|e| e.into_inner());
@@ -461,17 +533,19 @@ fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, wake: Receiver<()>,
         }
         match answer {
             Ok(d) if !last => {
-                // An interim carries the spoken text only: it shows, and the next post replaces it.
-                // Its answer says nothing of the translation, so the hint is left alone.
+                // An interim shows while the speaker is still talking and is replaced by the next post.
+                // When Refine is on, it also carries the live fast translation (OPUS-MT when available).
                 health.engine(None);
+                l.set_last_translate(d.translate_via, d.translate_model);
                 let text = (!d.source.is_empty()).then(|| poni_core::capture::tagged(side, &d.source));
-                l.set_interim(text);
+                l.set_interim_translated(text, d.translation);
                 drop(l);
                 health.interim();
             }
             Ok(d) => {
                 health.engine(None);
-                health.hint(poni_core::capture::translation_hint(d.translate, src, tgt));
+                health.hint(poni_core::capture::translation_hint(d.translate, src_s, tgt_s));
+                l.set_last_translate(d.translate_via.clone(), d.translate_model.clone());
                 if d.source.is_empty() {
                     // The utterance ended with nothing heard in it: the interim goes.
                     l.set_interim(None);
@@ -480,12 +554,36 @@ fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, wake: Receiver<()>,
                 } else {
                     let span = window.len() as f64 / poni_core::capture::RATE as f64;
                     let cloud = d.cloud();
+                    let raw_source = d.source.clone();
+                    let draft_tr = d.translation.clone();
                     l.push(poni_core::capture::tagged(side, &d.source), d.translation, span);
+                    let line_idx = l.lines.len().saturating_sub(1);
                     l.set_last_speaker(who);
                     l.set_last_ms(asked.elapsed().as_millis().min(u32::MAX as u128) as u32);
                     l.set_last_cloud(cloud);
                     drop(l);
                     health.heard();
+
+                    // Semantic refinement once the phrase finishes (non-blocking, best-effort):
+                    // upgrades the fast OPUS-MT/draft translation when a local LLM or agent refiner is available.
+                    if refine_on
+                        && tgt_s != poni_core::capture::NO_TRANSLATION
+                        && src_s != tgt_s
+                        && !raw_source.is_empty()
+                        && !draft_tr.is_empty()
+                    {
+                        let (log_c, health_c) = (log.clone(), health.clone());
+                        let (src_c, tgt_c) = (src.clone(), tgt.clone());
+                        let _ = std::thread::Builder::new().name("poni-refine".into()).spawn(move || {
+                            if let Some(refined) = helper::post_translate_refine(port, &src_c, &tgt_c, &raw_source, &draft_tr) {
+                                let mut l = log_c.lock().unwrap_or_else(|e| e.into_inner());
+                                if !health_c.stopped() && l.refine_line(line_idx, refined) {
+                                    drop(l);
+                                    health_c.interim();
+                                }
+                            }
+                        });
+                    }
                 }
             }
             Err(e) if e == poni_core::capture::SPEECH_MISSING => {
@@ -728,5 +826,26 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         assert!(log.lock().unwrap().lines().is_empty(), "the late answer landed in the session after Stop");
         assert_eq!(drafts.load(Ordering::SeqCst), 1, "the window queued before Stop was sent after it");
+    }
+
+    #[test]
+    fn interim_translation_and_semantic_refine_update_log_in_place() {
+        let mut log = Log::default();
+        log.begin();
+        log.set_interim_translated(Some("hello world".into()), "halo dunia".into());
+        let (count, tail) = log.tail(5);
+        assert_eq!(count, 0);
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].source, "hello world");
+        assert_eq!(tail[0].translation, "halo dunia");
+
+        log.push("hello world".into(), "halo dunia".into(), 1.2);
+        assert!(log.refine_line(0, "Halo, dunia!".into()));
+        assert_eq!(log.lines()[0].translation, "Halo, dunia!");
+
+        let t_on = effective_timing(Latency::Accurate, true, 400);
+        assert!((t_on.interim_s - 0.4).abs() < 1e-4);
+        let t_off = effective_timing(Latency::Accurate, false, 400);
+        assert_eq!(t_off.interim_s, 0.0);
     }
 }

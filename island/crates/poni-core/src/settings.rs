@@ -166,6 +166,9 @@ pub struct Settings {
     /// Captions start by themselves while a video plays or a calendar meeting runs, and stop after
     /// it ends ([`crate::capture::Auto`]).
     pub auto_captions: bool,
+    /// Captions are saved when they stop (a meeting to Minutes, a video as a transcript). Off: the
+    /// session's lines are dropped at Stop (Live's Autosave pill).
+    pub autosave_captions: bool,
     /// Tell me when a meeting starts (the Mac: a meeting app on the microphone, or a calendar
     /// meeting, held a few seconds; [`crate::meeting_detect`]). It only tells: nothing is recorded.
     pub detect_meetings: bool,
@@ -173,6 +176,12 @@ pub struct Settings {
     pub show_speakers: bool,
     /// Captions carry a translation into `target_lang` (on by default, English); off: the spoken line only.
     pub translate_captions: bool,
+    /// Real-time parallel translation during speech (using fast OPUS-MT when available) followed by
+    /// semantic refinement once the phrase finishes. On by default.
+    pub refine_captions: bool,
+    /// How often (in ms) live parallel translation updates while someone is still speaking
+    /// (200..=2000 ms, default 500 ms).
+    pub refine_interval_ms: u32,
     /// "Recent lines" on the Live page: how many earlier lines stay as cards above the caption
     /// (0 = off; [`crate::history_cards`]).
     pub log_cards: u8,
@@ -316,9 +325,12 @@ impl Default for Settings {
             model_source: "huggingface".into(),
             overlay: Default::default(),
             auto_captions: true,
+            autosave_captions: true,
             detect_meetings: true,
             show_speakers: true,
             translate_captions: true,
+            refine_captions: true,
+            refine_interval_ms: crate::capture::REFINE_MS_DEFAULT,
             log_cards: crate::history_cards::DEFAULT_CARDS,
             live_source: "room".into(),
             mic_device: String::new(),
@@ -510,6 +522,7 @@ impl Settings {
         }
         self.lyrics_offset_ms = self.lyrics_offset_ms.clamp(-5000, 5000);
         self.collapse_delay_ms = self.collapse_delay_ms.min(5000);
+        self.refine_interval_ms = self.refine_interval_ms.clamp(crate::capture::REFINE_MS_MIN, crate::capture::REFINE_MS_MAX);
         self.log_cards = crate::history_cards::clamp_count(self.log_cards);
         if !self.expanded_width.is_finite() {
             self.expanded_width = 620.0;
@@ -574,6 +587,7 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"auto_captions":false}"#).unwrap();
         assert!(s.meeting_apps.is_empty() && s.open_meeting_tab && s.meeting_families.slack && s.meeting_families.teams);
         assert!(!s.quick_captions_open, "the pill's caption strip starts hidden");
+        assert!(s.autosave_captions, "an old file keeps saving captions at Stop");
         assert_eq!(crate::utterance::Latency::parse(&s.latency_mode), crate::utterance::Latency::Balanced, "an old file captions as before");
         assert_eq!((crate::capture::Show::parse(&s.caption_show), crate::capture::resolve_px(s.caption_px, s.caption_font)), (crate::capture::Show::Both, 15), "and looks as before");
         let s: Settings = serde_json::from_str(r#"{"caption_font":3}"#).unwrap();

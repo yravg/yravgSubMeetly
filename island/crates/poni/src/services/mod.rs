@@ -202,11 +202,12 @@ impl Services {
 
     /// Start capturing `source` (the PC's audio, the microphone `mic`, or both) for captions, or
     /// say why not. Restarts a running one.
-    pub fn capture_start(&mut self, sink: &EventSink, port: u16, src: &str, tgt: &str, source: poni_core::capture::Source, mic: &str, latency: poni_core::utterance::Latency) -> Result<(), String> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn capture_start(&mut self, sink: &EventSink, port: u16, src: &str, tgt: &str, source: poni_core::capture::Source, mic: &str, latency: poni_core::utterance::Latency, refine: bool, refine_ms: u32) -> Result<(), String> {
         self.capture = None; // the old one stops first: one device reader at a time
         self.livecap = None;
         self.session.lock().unwrap_or_else(|e| e.into_inner()).begin();
-        self.capture = Some(capture::CaptureService::start(sink.clone(), port, src.into(), tgt.into(), self.session.clone(), source, mic.into(), latency).map_err(|e| format!("Captions could not start ({e})."))?);
+        self.capture = Some(capture::CaptureService::start(sink.clone(), port, src.into(), tgt.into(), self.session.clone(), source, mic.into(), latency, refine, refine_ms).map_err(|e| format!("Captions could not start ({e})."))?);
         Ok(())
     }
 
@@ -228,6 +229,11 @@ impl Services {
     /// A new Latency mode for the running captions (PMM-026); false when none run.
     pub fn capture_latency(&self, latency: poni_core::utterance::Latency) -> bool {
         self.capture.as_ref().inspect(|c| c.set_latency(latency)).is_some()
+    }
+
+    /// Updates live Refine toggle and update speed (ms) for running captions without restarting.
+    pub fn capture_refine(&self, on: bool, interval_ms: u32) -> bool {
+        self.capture.as_ref().inspect(|c| c.set_refine(on, interval_ms)).is_some()
     }
 
     /// The microphone's level while captions hear the room (0 otherwise).
@@ -267,6 +273,11 @@ impl Services {
         (l.interim_shown(), l.tail_ms(n), l.tail_cloud(n))
     }
 
+    /// The `(via, model)` that produced the most recent caption translation, if any.
+    pub fn session_last_translate(&self) -> Option<(String, String)> {
+        self.session.lock().unwrap_or_else(|e| e.into_inner()).last_translate()
+    }
+
     /// The running session's lines so far, for a notes refresh.
     pub fn session_lines(&self) -> Vec<poni_core::helper::Line> {
         self.session.lock().unwrap_or_else(|e| e.into_inner()).lines()
@@ -280,6 +291,13 @@ impl Services {
     pub fn helper_post_prefs(&self, body: String) {
         if let Some(h) = &self.helper {
             h.post_prefs(body);
+        }
+    }
+
+    /// `DELETE /notes/<id>` on the helper, then ask it again.
+    pub fn helper_delete(&self, id: String) {
+        if let Some(h) = &self.helper {
+            h.delete(id);
         }
     }
 

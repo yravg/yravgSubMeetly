@@ -460,9 +460,20 @@ impl Ml {
         MarianMt::load(id, self.device.clone(), &cache)
     }
 
+    /// Whether an OPUS-MT fast pair model is downloaded for `src -> tgt`.
+    pub fn pair_downloaded(&self, src: &str, tgt: &str) -> bool {
+        pair_repo(src, tgt).is_some_and(|repo| self.downloaded_dir(repo, Kind::PairMt).is_ok())
+    }
+
     /// Fast (caption) translation: the OPUS-MT model of the pair when it is downloaded,
-    /// else the translation LLM.
-    pub fn translate_fast(&self, text: &str, src: &str, tgt: &str) -> Result<String> {
+    /// else the translation LLM. Returns `(translation, model_id, via)` where `via` is
+    /// `"opus-mt"` or `"llm"`.
+    pub fn translate_fast_with_via(
+        &self,
+        text: &str,
+        src: &str,
+        tgt: &str,
+    ) -> Result<(String, String, &'static str)> {
         if let Some(repo) = pair_repo(src, tgt) {
             if let Ok(cache) = self.downloaded_dir(repo, Kind::PairMt) {
                 let mut guard = lock(&self.pair);
@@ -472,10 +483,19 @@ impl Ml {
                     let model = MarianMt::load(repo, self.device.clone(), &cache)?;
                     *guard = Some((repo.to_string(), model));
                 }
-                return guard.as_mut().expect("loaded above").1.translate(text);
+                let out = guard.as_mut().expect("loaded above").1.translate(text)?;
+                return Ok((out, repo.to_string(), "opus-mt"));
             }
         }
-        self.with_translator(|mt| mt.translate(text, src, tgt, true))
+        let model_id = self.translate_id().unwrap_or_default();
+        let out = self.with_translator(|mt| mt.translate(text, src, tgt, true))?;
+        Ok((out, model_id, "llm"))
+    }
+
+    /// Fast (caption) translation: the OPUS-MT model of the pair when it is downloaded,
+    /// else the translation LLM.
+    pub fn translate_fast(&self, text: &str, src: &str, tgt: &str) -> Result<String> {
+        self.translate_fast_with_via(text, src, tgt).map(|(t, _, _)| t)
     }
 
     pub fn segments(

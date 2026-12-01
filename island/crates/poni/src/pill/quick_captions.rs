@@ -57,10 +57,12 @@ pub enum Ctl {
     Translate,
     Spoken,
     Into,
+    /// Live parallel translation and Refine (Settings › Captions "Live refine (parallel)").
+    Refine,
 }
 
 /// Left to right: the Tab order.
-pub const CTLS: [Ctl; 5] = [Ctl::Captions, Ctl::Auto, Ctl::Translate, Ctl::Spoken, Ctl::Into];
+pub const CTLS: [Ctl; 6] = [Ctl::Captions, Ctl::Auto, Ctl::Translate, Ctl::Spoken, Ctl::Into, Ctl::Refine];
 
 /// One of the two languages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +74,7 @@ pub enum Which {
 /// What a press or a key asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
-    /// Captions, Auto or Translate.
+    /// Captions, Auto, Translate or Refine.
     Toggle(Ctl),
     Step(Which, i32),
     Pick(Which, &'static str),
@@ -183,6 +185,7 @@ pub fn apply(s: &mut Settings, act: Act) -> bool {
     match act {
         Act::Toggle(Ctl::Auto) => s.auto_captions = !s.auto_captions,
         Act::Toggle(Ctl::Translate) => s.translate_captions = !s.translate_captions,
+        Act::Toggle(Ctl::Refine) => s.refine_captions = !s.refine_captions,
         Act::Toggle(_) => return false,
         Act::Step(Which::Spoken, d) => s.source_lang = step_lang(&s.source_lang, d, true).into(),
         Act::Step(Which::Into, d) => s.target_lang = step_lang(&s.target_lang, d, false).into(),
@@ -302,30 +305,70 @@ fn chip_text() -> TextStyle {
     TextStyle::caption().weight(Weight::Semibold)
 }
 
+fn lang_of(c: Ctl) -> Option<Which> {
+    match c {
+        Ctl::Spoken => Some(Which::Spoken),
+        Ctl::Into => Some(Which::Into),
+        _ => None,
+    }
+}
+
+/// A language chip's key: "Spoken" (left out when compact) or the arrow.
+fn lang_key(w: Which, compact: bool) -> &'static str {
+    match w {
+        Which::Spoken if compact => "",
+        Which::Spoken => "Spoken",
+        Which::Into => "\u{2192}",
+    }
+}
+
+/// A language chip's name: the full name, or the code ("Auto", "EN") when compact.
+fn lang_text(code: &str, compact: bool) -> String {
+    match (compact, code) {
+        (false, _) => lang_name(code),
+        (true, "auto") => "Auto".into(),
+        (true, c) => c.to_uppercase(),
+    }
+}
+
+fn toggle(st: &AppState, c: Ctl) -> (&'static str, bool) {
+    match c {
+        Ctl::Captions => ("Captions", st.capture.running()),
+        Ctl::Auto => ("Auto", st.settings.auto_captions),
+        Ctl::Refine => ("Refine", st.settings.refine_captions),
+        _ => ("Translate", st.settings.translate_captions),
+    }
+}
+
+fn chip_w(ui: &mut Ui, st: &AppState, c: Ctl, compact: bool) -> f32 {
+    match lang_of(c) {
+        None => CHIP_PAD + ui.c.measure(toggle(st, c).0, &chip_text(), 200.0).0.ceil() + 6.0 + SW_W + CHIP_PAD,
+        Some(w) => {
+            let kw = ui.c.measure(lang_key(w, compact), &chip_text(), 200.0).0.ceil();
+            let nw = ui.c.measure(&lang_text(current(&st.settings, w), compact), &chip_text(), 200.0).0.ceil() + 10.0;
+            CHIP_PAD + kw + 4.0 + STEP + nw + STEP + 4.0
+        }
+    }
+}
+
 /// The strip in `r`, its list over `page` when one is open, and their keys.
 pub fn strip(ui: &mut Ui, st: &mut AppState, r: Rect, page: Rect) {
     let focused = ui.input.focused == Some(wid(KB_ID));
     let q = st.ui.quick.clone();
     let cy = r.center().y;
     let mut x = r.x;
+    // Six chips do not fit a narrow pill: drop "Spoken" and show language codes then.
+    let full: f32 = CTLS.iter().map(|c| chip_w(ui, st, *c, false)).sum::<f32>() + CHIP_GAP * (CTLS.len() - 1) as f32;
+    let compact = full > r.w;
     let mut pressed: Option<usize> = None;
     let mut act = None;
     let mut name = None;
     for (i, c) in CTLS.iter().enumerate() {
-        let lang = match c {
-            Ctl::Spoken => Some(Which::Spoken),
-            Ctl::Into => Some(Which::Into),
-            _ => None,
-        };
-        let chip = match lang {
+        let chip = match lang_of(*c) {
             None => {
-                let (label, on) = match c {
-                    Ctl::Captions => ("Captions", st.capture.running()),
-                    Ctl::Auto => ("Auto", st.settings.auto_captions),
-                    _ => ("Translate", st.settings.translate_captions),
-                };
+                let (label, on) = toggle(st, *c);
                 let tw = ui.c.measure(label, &chip_text(), 200.0).0.ceil();
-                let chip = Rect::new(x, cy - CHIP_H / 2.0, CHIP_PAD + tw + 6.0 + SW_W + CHIP_PAD, CHIP_H);
+                let chip = Rect::new(x, cy - CHIP_H / 2.0, chip_w(ui, st, *c, compact), CHIP_H);
                 let resp = ui.button(wid_n("qc.chip", i as u64), chip);
                 fill_chip(ui, chip, resp.hovered || resp.pressed, false);
                 ui.c.text(label, Rect::new(chip.x + CHIP_PAD, chip.y, tw + 2.0, CHIP_H), &chip_text().color(palette::TEXT));
@@ -337,11 +380,11 @@ pub fn strip(ui: &mut Ui, st: &mut AppState, r: Rect, page: Rect) {
                 chip
             }
             Some(w) => {
-                let key = if w == Which::Spoken { "Spoken" } else { "\u{2192}" };
-                let lang = lang_name(current(&st.settings, w));
+                let key = lang_key(w, compact);
+                let lang = lang_text(current(&st.settings, w), compact);
                 let kw = ui.c.measure(key, &chip_text(), 200.0).0.ceil();
                 let nw = ui.c.measure(&lang, &chip_text(), 200.0).0.ceil() + 10.0;
-                let chip = Rect::new(x, cy - CHIP_H / 2.0, CHIP_PAD + kw + 4.0 + STEP + nw + STEP + 4.0, CHIP_H);
+                let chip = Rect::new(x, cy - CHIP_H / 2.0, chip_w(ui, st, *c, compact), CHIP_H);
                 fill_chip(ui, chip, false, q.list == Some(w));
                 ui.c.text(key, Rect::new(chip.x + CHIP_PAD, chip.y, kw + 2.0, CHIP_H), &chip_text().color(palette::TEXT_DIM));
                 let minus = Rect::new(chip.x + CHIP_PAD + kw + 4.0, cy - STEP / 2.0, STEP, STEP);
@@ -524,6 +567,14 @@ mod tests {
     }
 
     #[test]
+    fn compact_names_are_codes() {
+        assert_eq!(lang_text("auto", true), "Auto");
+        assert_eq!(lang_text("en", true), "EN");
+        assert_eq!(lang_key(Which::Spoken, true), "");
+        assert_eq!(lang_key(Which::Into, true), "\u{2192}");
+    }
+
+    #[test]
     fn tab_walks_left_to_right_and_wraps() {
         let mut q = QuickUi::default();
         let mut seen = Vec::new();
@@ -531,7 +582,7 @@ mod tests {
             q.key(KeyInput::Tab, &s());
             seen.push(q.ring.unwrap());
         }
-        assert_eq!(seen, [1, 2, 3, 4, 0, 1]);
+        assert_eq!(seen, [1, 2, 3, 4, 5, 0]);
     }
 
     #[test]
@@ -593,6 +644,7 @@ mod tests {
         let mut st = s();
         assert!(apply(&mut st, Act::Toggle(Ctl::Auto)) && !st.auto_captions);
         assert!(apply(&mut st, Act::Toggle(Ctl::Translate)) && !st.translate_captions);
+        assert!(apply(&mut st, Act::Toggle(Ctl::Refine)) && !st.refine_captions);
         assert!(apply(&mut st, Act::Step(Which::Spoken, -1)));
         assert_eq!(st.source_lang, "vi", "auto steps back to the last language");
         assert!(apply(&mut st, Act::Step(Which::Into, 1)));

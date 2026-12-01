@@ -2,7 +2,9 @@
 
 use crate::events::WM_APP_TRAY;
 use crate::updates::UpdateLine;
+use poni_core::capture::{lang_name, LANGS};
 use poni_core::engine_link::EngineInfo;
+use poni_core::overlay::{Align, Face, Rgb, Show, Spot, BACKGROUND_PRESETS, HIDE_AFTER_PRESETS, OPACITY_PRESETS, SENTENCES_MAX, SENTENCES_MIN, SIZE_PRESETS, TEXT_PRESETS, WIDTH_PRESETS};
 use poni_core::settings::{IdleStyle, Settings, Theme};
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -69,6 +71,27 @@ pub enum MenuCmd {
     ToggleOverlay,
     PauseOverlay,
     CopyOverlay,
+    /// The overlay's own menu: languages, which lines, and the text size (a step in points).
+    SetSpokenLang(&'static str),
+    /// None: captions are not translated.
+    SetTargetLang(Option<&'static str>),
+    SetOverlayShow(Show),
+    StepOverlayFont(i32),
+    /// The overlay's Aa menu: how it looks and where it sits.
+    SetOverlaySentences(u32),
+    SetOverlayFontSize(u32),
+    SetOverlayFace(Face),
+    ToggleOverlayBold,
+    ToggleOverlayShadow,
+    SetOverlayOriginalColor(Rgb),
+    SetOverlayTranslationColor(Rgb),
+    SetOverlayBackground(Rgb),
+    SetOverlayOpacity(u32),
+    SetOverlayAlign(Align),
+    SetOverlayWidth(u32),
+    SetOverlaySpot(Spot),
+    ToggleOverlayTranslationFirst,
+    SetOverlayHideAfter(u32),
     TogglePinned,
     /// "Move island to the centre": back from where it was dragged.
     CentreIsland,
@@ -243,6 +266,59 @@ pub fn menu_items(s: &Settings, pinned: bool, update: UpdateLine, engine: &Engin
     items
 }
 
+/// The menu the subtitle overlay opens itself (its chip, or a right-click on the strip).
+/// Click-through is not offered: it would take away the menu that turns it back.
+pub fn overlay_items(s: &Settings, paused: bool) -> Vec<MenuItem> {
+    let spoken = std::iter::once("auto").chain(LANGS.iter().map(|(c, _)| *c)).map(|c| item(&lang_name(c), MenuCmd::SetSpokenLang(c), s.source_lang == c)).collect();
+    let mut into = vec![item("Do not translate", MenuCmd::SetTargetLang(None), !s.translate_captions), MenuItem::Separator];
+    into.extend(LANGS.iter().map(|(c, n)| item(n, MenuCmd::SetTargetLang(Some(*c)),s.translate_captions && s.target_lang == *c)));
+    let size = s.overlay.font_size;
+    vec![
+        MenuItem::Sub { label: format!("Spoken language: {}", lang_name(&s.source_lang)), items: spoken },
+        MenuItem::Sub { label: format!("Translate into: {}", if s.translate_captions { lang_name(&s.target_lang) } else { "off".into() }), items: into },
+        MenuItem::Sub { label: format!("Lines: {}", s.overlay.show.label()), items: Show::ALL.iter().map(|v| item(v.label(), MenuCmd::SetOverlayShow(*v), s.overlay.show == *v)).collect() },
+        MenuItem::Sub { label: format!("Text size: {size}"), items: vec![item("Bigger", MenuCmd::StepOverlayFont(2), false), item("Smaller", MenuCmd::StepOverlayFont(-2), false)] },
+        MenuItem::Separator,
+        item(if paused { "Resume the overlay" } else { "Pause the overlay" }, MenuCmd::PauseOverlay, false),
+        item("Copy the current caption", MenuCmd::CopyOverlay, false),
+        item("Hide the overlay (Alt+Shift+O)", MenuCmd::ToggleOverlay, false),
+    ]
+}
+
+/// The overlay's Aa menu: lines, text, colours, background, layout and when it steps aside.
+pub fn overlay_look_items(s: &Settings) -> Vec<MenuItem> {
+    let o = &s.overlay;
+    let colors = |pick: fn(Rgb) -> MenuCmd, now: Rgb| TEXT_PRESETS.iter().map(|(n, c)| item(n, pick(*c), now == *c)).collect::<Vec<_>>();
+    let pct = |p: u32| if p == 0 { "Never".to_string() } else { format!("{p}%") };
+    let face_name = o.face.family();
+    let size = o.font_size;
+    vec![
+        MenuItem::Sub { label: format!("Sentences on screen: {}", o.sentences), items: (SENTENCES_MIN..=SENTENCES_MAX).map(|n| item(&n.to_string(), MenuCmd::SetOverlaySentences(n), o.sentences == n)).collect() },
+        MenuItem::Sub { label: format!("Lines: {}", o.show.label()), items: Show::ALL.iter().map(|v| item(v.label(), MenuCmd::SetOverlayShow(*v), o.show == *v)).collect() },
+        item("Translation above the original", MenuCmd::ToggleOverlayTranslationFirst, o.translation_first),
+        MenuItem::Separator,
+        MenuItem::Sub {
+            label: format!("Text size: {size}"),
+            items: [item("Bigger", MenuCmd::StepOverlayFont(2), false), item("Smaller", MenuCmd::StepOverlayFont(-2), false), MenuItem::Separator].into_iter().chain(SIZE_PRESETS.iter().map(|p| item(&format!("{p} pt"), MenuCmd::SetOverlayFontSize(*p), size == *p))).collect(),
+        },
+        MenuItem::Sub { label: format!("Font: {face_name}"), items: Face::ALL.iter().map(|f| item(f.family(), MenuCmd::SetOverlayFace(*f), o.face == *f)).collect() },
+        item("Bold", MenuCmd::ToggleOverlayBold, o.bold),
+        item("Text shadow", MenuCmd::ToggleOverlayShadow, o.shadow),
+        MenuItem::Sub { label: "Original colour".into(), items: colors(MenuCmd::SetOverlayOriginalColor, o.original_color) },
+        MenuItem::Sub { label: "Translation colour".into(), items: colors(MenuCmd::SetOverlayTranslationColor, o.translation_color) },
+        MenuItem::Separator,
+        MenuItem::Sub { label: "Background".into(), items: BACKGROUND_PRESETS.iter().map(|(n, c)| item(n, MenuCmd::SetOverlayBackground(*c), o.background == *c)).collect() },
+        MenuItem::Sub { label: format!("Background opacity: {}%", o.background_opacity), items: OPACITY_PRESETS.iter().map(|p| item(&format!("{p}%"), MenuCmd::SetOverlayOpacity(*p), o.background_opacity == *p)).collect() },
+        MenuItem::Sub { label: format!("Width: {}", pct(o.width_pct)), items: WIDTH_PRESETS.iter().map(|p| item(&pct(*p), MenuCmd::SetOverlayWidth(*p), o.width_pct == *p)).collect() },
+        MenuItem::Sub { label: format!("Align: {}", o.align.label()), items: Align::ALL.iter().map(|a| item(a.label(), MenuCmd::SetOverlayAlign(*a), o.align == *a)).collect() },
+        MenuItem::Sub { label: "Position".into(), items: Spot::ALL.iter().map(|p| item(p.label(), MenuCmd::SetOverlaySpot(*p), o.spot == p.share())).collect() },
+        MenuItem::Sub {
+            label: format!("Hide when quiet: {}", if o.hide_after_s == 0 { "never".into() } else { format!("after {} s", o.hide_after_s) }),
+            items: HIDE_AFTER_PRESETS.iter().map(|p| item(&if *p == 0 { "Never".to_string() } else { format!("After {p} s") }, MenuCmd::SetOverlayHideAfter(*p), o.hide_after_s == *p)).collect(),
+        },
+    ]
+}
+
 /// Opt-in lyrics from Apple Music with the user's own token.
 fn apple_music_menu() -> MenuItem {
     let on = crate::paths::apple_music_token_path().exists();
@@ -351,6 +427,45 @@ mod tests {
 
     fn engine(running: bool, ours: bool, ext_seen: bool) -> EngineInfo {
         EngineInfo { line: if running { "Engine: running (Rust) on 17865".into() } else { "Engine: not running".into() }, running, ours, ext_seen, ..Default::default() }
+    }
+
+    #[test]
+    fn the_overlay_menu_checks_the_current_choices_and_offers_the_rest() {
+        let mut s = Settings { source_lang: "auto".into(), target_lang: "th".into(), translate_captions: true, ..Default::default() };
+        let list = overlay_items(&s, false);
+        let checked: Vec<MenuCmd> = flat(&list).into_iter().filter(|c| c.2).map(|c| c.1).collect();
+        assert_eq!(checked, [MenuCmd::SetSpokenLang("auto"), MenuCmd::SetTargetLang(Some("th")), MenuCmd::SetOverlayShow(Show::Both)]);
+        assert_eq!(sub(&list, "Spoken language: Auto-detect").len(), LANGS.len() + 1);
+        assert_eq!(sub(&list, "Translate into: Thai").len(), LANGS.len() + 2);
+        s.translate_captions = false;
+        let off = flat(&overlay_items(&s, true));
+        assert!(off.contains(&("Do not translate".into(), MenuCmd::SetTargetLang(None), true)));
+        assert!(off.contains(&("Resume the overlay".into(), MenuCmd::PauseOverlay, false)));
+    }
+
+    #[test]
+    fn the_aa_menu_checks_the_current_look() {
+        let s = Settings::default();
+        let list = overlay_look_items(&s);
+        let checked: Vec<MenuCmd> = flat(&list).into_iter().filter(|c| c.2).map(|c| c.1).collect();
+        let o = &s.overlay;
+        for want in [
+            MenuCmd::SetOverlaySentences(o.sentences),
+            MenuCmd::SetOverlayShow(o.show),
+            MenuCmd::SetOverlayFontSize(o.font_size),
+            MenuCmd::SetOverlayFace(o.face),
+            MenuCmd::SetOverlayOriginalColor(o.original_color),
+            MenuCmd::SetOverlayTranslationColor(o.translation_color),
+            MenuCmd::SetOverlayBackground(o.background),
+            MenuCmd::SetOverlayOpacity(o.background_opacity),
+            MenuCmd::SetOverlayWidth(o.width_pct),
+            MenuCmd::SetOverlayAlign(o.align),
+            MenuCmd::SetOverlaySpot(Spot::Bottom),
+            MenuCmd::SetOverlayHideAfter(0),
+        ] {
+            assert!(checked.contains(&want), "{want:?} is checked");
+        }
+        assert_eq!(sub(&list, "Sentences on screen: 2").len(), 6);
     }
 
     #[test]

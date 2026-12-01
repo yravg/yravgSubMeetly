@@ -1,5 +1,20 @@
 # Riwayat rilis
 
+## Unreleased
+
+## 1.5.2 (2026-12-01)
+- **Subtitle overlay: Aa and ✕ buttons on the strip, and 14 more options (Windows).** Beside the languages button the strip now has **Aa** (how it looks) and **✕** (hide). Aa offers: sentences on screen (1–6), which lines (both, original, translation), translation above the original, text size (Bigger/Smaller and 16–60 pt), font (Segoe UI, Arial, Verdana, Tahoma, Georgia, Consolas), bold, text shadow, original colour, translation colour, background colour, background opacity (0–100 %), strip width (40–100 % of the screen), align (left, centre, right), position (top, middle, bottom) and hide when quiet (after 5, 10 or 30 s without a new caption). A right-click on the strip shows all menus at once. **Alt+Shift+O** shows or hides the overlay from any app while captions run, and the Live tab has an **Overlay on/off** pill. Old settings files keep the strip exactly as it was. The Mac overlay reads the new width; the other new looks are Windows only for now.
+- **Delete a meeting on the Minutes tab.** A record's head has Delete; press Confirm delete to remove it from the engine's notes (it cannot be undone), or Keep to back out.
+- **Autosave of captions can be switched off on the Live tab.** The Autosave pill beside Copy turns it on or off. Off, Stop drops the session's lines and nothing reaches Minutes; the Live page says so while captions run. On by default, also for old settings files.
+
+## 1.5.1 (2026-12-01)
+- **Refine on the Aa strip.** The quick caption strip under the pill has a Refine switch (live parallel translation, then a better one when the phrase ends), the same setting as Settings › Captions. It reaches running captions from the next window.
+- **Recordings never reach GitHub.** Audio, video and subtitle files are ignored outside the demo folders, `local/` is for anything recorded or downloaded on this computer, and a test fails if such a file is ever tracked.
+- **EPCI offshore vocabulary pack (data only).** `engine-rs/engine/packs/epci-offshore.csv` holds 144 oil-and-gas terms from engineering to installation and commissioning, and contract terms with the ways speech recognition mishears them (for example "PTT EP" → PTTEP, "sim ops" → SIMOPS). Import it today in Minutes › Glossary; the plan to feed it to live captions is in `docs/roadmap/industry-packs.md`.
+- **Change languages from the subtitle overlay (Windows).** The strip has a small button naming the languages ("EN → TH ▾"). Click it, or right-click the strip, for: Spoken language (Auto or a fixed one), Translate into (or "Do not translate"), Lines (both, original, translation), Text size, Pause, Copy the current caption and Hide. A change reaches running captions from their next window. The button is hidden while click-through is on, because nothing on the strip can be clicked then.
+- **Live translations are no longer cut short.** The fast translator took only the first 120 characters of a caption and at most 24 tokens of answer. It now translates the whole line.
+- **The overlay shows a line once when the translation repeats the original** (same spoken and translation language, or Auto hearing the target language).
+
 ## 1.5.0 (2026-11-21)
 - **Settings › Models is one model list, like the Chrome version.** Every speech and translation model shows its state, size and measured speed, with Use, Download and Delete on the row. Delete asks first and never removes the model in use.
 - **Advanced settings revamped.** Grouped under headings, one plain line under every row, developer-only switches moved to "For developers" at the bottom. Nothing was removed.

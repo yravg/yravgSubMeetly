@@ -1111,6 +1111,8 @@ pub struct CallState {
     pub ms: Vec<Option<u32>>,
     /// Which of `lines` the person's cloud speech service heard (a small "cloud" after the line).
     pub cloud: Vec<bool>,
+    /// The `(via, model)` that produced the most recent live translation (e.g. `("opus-mt", "Helsinki-NLP/opus-mt-en-id")`).
+    pub last_translate: Option<(String, String)>,
     pub heard: usize,
     /// "Notes so far": the engine's draft and the person's items.
     pub notes: poni_core::live_notes::LiveNotes,
@@ -1147,6 +1149,8 @@ pub struct RecordsUi {
     pub translate_to: String,
     /// A transcript being translated again (`crate::retranslate`).
     pub job: Option<TranslateJob>,
+    /// The meeting (its id) whose Delete was pressed once: Minutes asks Confirm or Keep.
+    pub confirm_delete: Option<String>,
 }
 
 /// The transcript translation that runs: which meeting, into what, how far.
@@ -1180,4 +1184,8 @@ pub struct OverlayRun {
     pub preview_until: f64,
     /// The sentences the strip shows now (the last it was given), for Copy.
     pub shown: Vec<poni_core::overlay::Sentence>,
+    /// When the captions last changed (mono seconds), for "Hide when quiet".
+    pub changed_at: f64,
+    /// Alt+Shift+O could not be registered (another app has it); not retried until captions stop.
+    pub hotkey_failed: bool,
 }

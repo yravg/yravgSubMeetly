@@ -98,7 +98,7 @@ pub fn show(mtm: MainThreadMarker, content: &Content, screen: Rect) {
             return;
         }
         let s = &content.settings;
-        let width = overlay::strip_width(screen.w) as f64;
+        let width = overlay::strip_width(screen.w, s.width_pct) as f64;
         let inner = width - 2.0 * PAD_X as f64;
         let size = s.font_size as f64;
 

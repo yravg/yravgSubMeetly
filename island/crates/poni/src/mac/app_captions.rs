@@ -39,7 +39,8 @@ impl App {
             self.capture = None;
             self.session.lock().unwrap_or_else(|e| e.into_inner()).begin();
             let mic = self.st.settings.mic_device.clone();
-            self.st.capture = match services::capture::CaptureService::start(sink, port, src, tgt, self.session.clone(), source, mic, latency) {
+            let (refine, refine_ms) = (self.st.settings.refine_captions, self.st.settings.refine_interval_ms);
+            self.st.capture = match services::capture::CaptureService::start(sink, port, src, tgt, self.session.clone(), source, mic, latency, refine, refine_ms) {
                 Ok(c) => {
                     self.capture = Some(c);
                     CaptureState::On
@@ -76,6 +77,7 @@ impl App {
         let l = poni_core::utterance::Latency::parse(&self.st.settings.latency_mode);
         if let Some(c) = &self.capture {
             c.set_latency(l);
+            c.set_refine(self.st.settings.refine_captions, self.st.settings.refine_interval_ms);
         }
     }
 
@@ -101,11 +103,12 @@ impl App {
     fn call_lines(&mut self) -> Option<usize> {
         let log = self.session.lock().unwrap_or_else(|e| e.into_inner());
         let (n, tail) = log.tail(crate::pages::call::LINES);
-        let (interim, ms, cloud) = (log.interim_shown(), log.tail_ms(crate::pages::call::LINES), log.tail_cloud(crate::pages::call::LINES));
+        let (interim, ms, cloud, last_tr) = (log.interim_shown(), log.tail_ms(crate::pages::call::LINES), log.tail_cloud(crate::pages::call::LINES), log.last_translate());
         drop(log);
         if !(self.st.call.room && self.st.helper.paused()) {
             self.st.call.lines = tail;
             (self.st.call.interim, self.st.call.ms, self.st.call.cloud) = (interim, ms, cloud);
+            self.st.call.last_translate = last_tr;
         }
         Some(n)
     }
@@ -170,7 +173,8 @@ impl App {
         self.st.call = crate::state::CallState { saved: call.saved, asked_hosts: call.asked_hosts, ..Default::default() };
         let notes = call.notes;
         let lines = self.session.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if lines.is_empty() {
+        // Autosave off (Live's pill): the session's lines are dropped, nothing reaches Minutes.
+        if lines.is_empty() || !self.st.settings.autosave_captions {
             return;
         }
         let t = clock::local_now();

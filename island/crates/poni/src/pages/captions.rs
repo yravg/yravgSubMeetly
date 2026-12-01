@@ -20,7 +20,7 @@ use crate::pill::quick_captions::{self, Act, Ctl, Which};
 use crate::settings_window::{self, Key, Section};
 use crate::state::AppState;
 use crate::ui::{wid, wid_n, PillStyle, Ui, PILL_SMALL};
-use poni_core::capture::{lang_name, resolve_px, step_px, Show, Source};
+use poni_core::capture::{lang_name, resolve_px, step_px, step_refine_ms, Show, Source};
 use poni_core::library::{Action as LibAction, Filter, Light};
 use poni_core::livecap;
 use poni_core::geom::{palette, Color, Point, Rect};
@@ -60,6 +60,9 @@ enum Row {
     Auto,
     Translate,
     Into,
+    ActiveMt,
+    Refine,
+    RefineSpeed,
     Lyrics,
     Model,
     Offer,
@@ -110,7 +113,12 @@ fn rows(st: &AppState, sub: u8) -> Vec<Row> {
             v
         }
         2 => {
-            let mut v = vec![Row::Translate, Row::Into, Row::Lyrics, Row::Model];
+            let mut v = vec![Row::Translate, Row::Into, Row::ActiveMt, Row::Refine];
+            if st.settings.refine_captions {
+                v.push(Row::RefineSpeed);
+            }
+            v.push(Row::Lyrics);
+            v.push(Row::Model);
             if offer(st).is_some() {
                 v.push(Row::Offer);
             }
@@ -273,6 +281,14 @@ fn draw_row(ui: &mut Ui, st: &mut AppState, row: &Row, r: Rect) -> bool {
                 quick_captions::run(st, Act::Toggle(Ctl::Translate));
             }
         }
+        Row::ActiveMt => active_mt_row(ui, st, r),
+        Row::Refine => {
+            if sw(ui, 6, "Live refine (parallel)", s.refine_captions) {
+                settings_window::apply(st, Key::RefineCaptions, settings_window::Act::Toggle);
+                st.cmd(Command::SaveSettings);
+            }
+        }
+        Row::RefineSpeed => refine_speed_row(ui, st, r),
         Row::Lyrics => {
             if sw(ui, 3, "Translate lyrics", s.lyrics_translate) {
                 settings_window::apply(st, Key::LyricsTranslate, settings_window::Act::Toggle);
@@ -327,7 +343,7 @@ fn lib_search_row(ui: &mut Ui, st: &mut AppState, r: Rect) {
 
 /// One model: its name over kind · languages · state, its buttons at the right.
 fn lib_row(ui: &mut Ui, st: &mut AppState, r: Rect, n: usize) {
-    let Some((id, kind, pair, dir, label, sub, acts, light, bar)) = settings_window::library_shown(st, &st.ui.lib_query).get(n).map(|e| (e.c.id.clone(), e.c.kind, e.pair, e.c.st.dir.clone(), e.c.label.clone(), e.sub(&st.models), e.actions(&st.models), Light::of(&e.c.st), poni_core::library::progress(&e.c.st))) else { return };
+    let Some((id, kind, pair, dir, label, sub, acts, light, bar)) = settings_window::library_shown(st, &st.ui.lib_query).get(n).map(|e| (e.c.id.clone(), e.c.kind, e.pair, e.c.st.dir.clone(), e.c.label.clone(), e.sub_for(&st.models, &st.settings.source_lang, &st.settings.target_lang), e.actions(&st.models), Light::of(&e.c.st), poni_core::library::progress(&e.c.st))) else { return };
     let mut x = r.right() - PAD;
     let mut pressed = None;
     for (k, a) in acts.iter().enumerate().rev() {
@@ -416,6 +432,47 @@ fn latency_row(ui: &mut Ui, st: &mut AppState, r: Rect) {
         st.settings.latency_mode = Latency::ALL[i].key().to_string();
         st.cmd(Command::SaveSettings);
     }
+}
+
+/// Shows which translation model is actively serving `source_lang -> target_lang` right now.
+fn active_mt_row(ui: &mut Ui, st: &AppState, r: Rect) {
+    let (src, tgt) = (st.settings.source_lang.as_str(), st.settings.target_lang.as_str());
+    let (text, light) = if !st.settings.translate_captions {
+        ("Active: Off (spoken text only)".to_string(), Light::Absent)
+    } else if st.ai.provider.enabled && !st.ai.provider.is_local() {
+        (format!("Active: Cloud ({})", st.ai.provider.name()), Light::Ready)
+    } else if src == tgt {
+        ("Active: Same language".to_string(), Light::Ready)
+    } else if let Some(pair) = poni_core::library::active_pair(&st.models, src, tgt) {
+        (format!("Active: {} (OPUS-MT fast pair)", pair.label), Light::Ready)
+    } else if let Some(llm) = st.models.catalog.iter().find(|c| c.kind == Kind::Translate && st.models.selected(Kind::Translate).as_deref() == Some(c.id.as_str()) && c.st.downloaded) {
+        (format!("Active: {} (general LLM)", llm.label), Light::Ready)
+    } else if tgt == "en" && src != "en" {
+        ("Active: Whisper direct (\u{2192} English)".to_string(), Light::Ready)
+    } else {
+        ("Active: No translation model downloaded".to_string(), Light::Partial)
+    };
+    ui.c.fill_circle(Point::new(r.x + PAD + 4.0, r.center().y), 4.0, light.color());
+    let lx = r.x + PAD + 14.0;
+    ui.c.text(&text, Rect::new(lx, r.y, (r.right() - PAD - lx).max(0.0), r.h), &TextStyle::caption().color(palette::TEXT_DIM));
+}
+
+/// Live refine update speed in milliseconds (200..=2000 ms, 100 ms steps).
+fn refine_speed_row(ui: &mut Ui, st: &mut AppState, r: Rect) {
+    let cy = r.center().y;
+    ui.c.text("Refine speed", Rect::new(r.x + PAD, r.y, (r.w - 2.0 * STEP - NAME_W - 2.0 * PAD).max(0.0), r.h), &TextStyle::body().weight(Weight::Regular));
+    let plus = Rect::new(r.right() - PAD - STEP, cy - STEP / 2.0, STEP, STEP);
+    let name = Rect::new(plus.x - NAME_W, r.y, NAME_W, r.h);
+    let minus = Rect::new(name.x - STEP, cy - STEP / 2.0, STEP, STEP);
+    let ms = st.settings.refine_interval_ms;
+    for (k, (b, icon, d)) in [(minus, Icon::Minus, -1), (plus, Icon::Plus, 1)].into_iter().enumerate() {
+        let live = step_refine_ms(ms, d) != ms;
+        if ui.icon_button(wid_n("cap.refine.ms", k as u64), b, icon, if live { palette::TEXT_DIM } else { palette::TEXT_FAINT }, 11.0).clicked && live {
+            st.settings.refine_interval_ms = step_refine_ms(ms, d);
+            st.cmd(Command::SaveSettings);
+        }
+    }
+    ui.c.text(&format!("{ms} ms"), name, &TextStyle::caption().weight(Weight::Semibold).color(palette::TEXT).center());
 }
 
 /// The translation model of Advanced settings › Models: stepped here, switched at once when it is

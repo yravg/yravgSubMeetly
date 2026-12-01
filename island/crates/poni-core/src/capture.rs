@@ -452,10 +452,27 @@ pub fn readout(ms: u32) -> String {
     format!("[ {ms} ms ]")
 }
 
+/// Live parallel translation / refine update interval in milliseconds (100 ms steps).
+pub const REFINE_MS_DEFAULT: u32 = 500;
+pub const REFINE_MS_MIN: u32 = 200;
+pub const REFINE_MS_MAX: u32 = 2000;
+pub const REFINE_MS_STEP: i32 = 100;
+
+/// One press of - (-1) or + (+1) shifts the live refine speed by 100 ms, clamped to 200..=2000 ms.
+pub fn step_refine_ms(ms: u32, d: i32) -> u32 {
+    (ms as i32 + d.signum() * REFINE_MS_STEP).clamp(REFINE_MS_MIN as i32, REFINE_MS_MAX as i32) as u32
+}
+
 /// The path of an interim (PMM-025): the spoken text only, so no translation model runs for a line
 /// that the next post replaces, and the engine does not keep it as its live caption.
 pub fn interim_draft_path(src: &str) -> String {
     format!("/draft?src={src}&tgt={NO_TRANSLATION}&interim=1")
+}
+
+/// The path of a live-translated interim (Refine enabled): translates in parallel while speech is
+/// still ongoing (using fast OPUS-MT when downloaded) and is refined once the phrase finishes.
+pub fn interim_translate_draft_path(src: &str, tgt: &str) -> String {
+    format!("/draft?src={src}&tgt={tgt}&interim=1")
 }
 
 /// What the capture says while the speech model is not on disk. The engine never downloads by

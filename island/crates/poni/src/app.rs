@@ -77,6 +77,8 @@ const DROP_PEEK_EVERY_S: f64 = 30.0;
 const HOTKEY_PEEK: i32 = 1;
 /// Alt+Shift+S pauses and resumes the Script page's reading from any app.
 const HOTKEY_SCRIPT: i32 = 2;
+/// Alt+Shift+O shows or hides the subtitle overlay from any app, while captions run.
+const HOTKEY_OVERLAY: i32 = 3;
 /// Record pressed: how long the Record page says "Opening the recorder"
 /// without word from it (a cold start of the recorder takes a few seconds).
 const REC_OPENING_S: f64 = 15.0;
@@ -109,6 +111,7 @@ thread_local! {
 pub enum Deferred {
     DragOut(Vec<String>),
     Menu(POINT),
+    OverlayMenu(POINT, overlay_win::Button),
 }
 
 pub fn main_entry() -> i32 {
@@ -343,7 +346,48 @@ fn run_deferred(d: Deferred) {
                 }
             });
         }
+        Deferred::OverlayMenu(pt, button) => {
+            use overlay_win::Button;
+            if button == Button::Hide {
+                with_app(|app| {
+                    app.on_menu(tray::MenuCmd::ToggleOverlay);
+                    app.overlay_tick();
+                });
+                return;
+            }
+            let Some((helper, items)) = with_app(|app| {
+                let s = &app.st.settings;
+                let items = match button {
+                    Button::Look => tray::overlay_look_items(s),
+                    // A right-click on the strip: everything, the look under "Look (Aa)".
+                    Button::Strip => {
+                        let mut all = tray::overlay_items(s, app.st.overlay.paused);
+                        all.insert(4, tray::MenuItem::Sub { label: "Look (Aa)".into(), items: tray::overlay_look_items(s) });
+                        all
+                    }
+                    _ => tray::overlay_items(s, app.st.overlay.paused),
+                };
+                (app.helper, items)
+            }) else {
+                return;
+            };
+            if let Some(cmd) = tray::show_menu(helper, pt, &items) {
+                with_app(|app| {
+                    app.on_menu(cmd);
+                    app.overlay_tick();
+                });
+            }
+        }
     }
+}
+
+/// The subtitle overlay's buttons (languages, Aa, hide) or a right-click on the strip.
+pub fn overlay_menu(button: overlay_win::Button) {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    run_deferred(Deferred::OverlayMenu(pt, button));
 }
 
 pub struct App {
@@ -440,6 +484,7 @@ pub struct App {
     peek_hotkey: bool,
     /// Alt+Shift+S is registered (only while the Script page can read).
     script_hotkey: bool,
+    overlay_hotkey: bool,
     /// The Script page has asked for the island to stay out of screen capture.
     script_excluded: bool,
     /// A reading held the island open at the last tick.
@@ -661,6 +706,7 @@ impl App {
             game_hidden: false,
             peek_hotkey: false,
             script_hotkey: false,
+            overlay_hotkey: false,
             script_excluded: false,
             script_held: false,
             script_shown: false,
@@ -758,6 +804,7 @@ impl App {
         self.frames = None;
         self.set_peek_hotkey(false);
         self.set_script_hotkey(false);
+        self.set_overlay_hotkey(false);
         self.glass.stop(self.hwnd, &mut self.gfx);
         if let Some(p) = self.phone.take() {
             p.stop();
@@ -1417,6 +1464,12 @@ impl App {
                 self.request_frame();
                 Some(LRESULT(0))
             }
+            WM_HOTKEY if wp.0 == HOTKEY_OVERLAY as usize => {
+                self.st.now = clock::mono();
+                self.on_menu(tray::MenuCmd::ToggleOverlay);
+                self.overlay_tick();
+                Some(LRESULT(0))
+            }
             WM_HOTKEY if wp.0 == HOTKEY_SCRIPT as usize => {
                 self.st.now = clock::mono();
                 pages::script::toggle(&mut self.st);
@@ -1821,7 +1874,7 @@ impl App {
             let started = if fast_win {
                 svc.livecap_start(&sink, port, &src, &tgt, origin, latency.timing().hang_s)
             } else {
-                svc.capture_start(&sink, port, &src, &tgt, source, &mic, latency)
+                svc.capture_start(&sink, port, &src, &tgt, source, &mic, latency, self.st.settings.refine_captions, self.st.settings.refine_interval_ms)
             };
             self.st.capture = match started {
                 Ok(()) => poni_core::capture::CaptureState::On,
@@ -2136,6 +2189,7 @@ impl App {
         if !(self.st.call.room && self.st.helper.paused()) {
             self.st.call.lines = tail;
             (self.st.call.interim, self.st.call.ms, self.st.call.cloud) = svc.session_extras(crate::pages::call::LINES);
+            self.st.call.last_translate = svc.session_last_translate();
         }
         Some(n)
     }
@@ -2178,7 +2232,8 @@ impl App {
         let notes = call.notes;
         let Some(svc) = self.services.as_ref() else { return };
         let lines = svc.take_session();
-        if lines.is_empty() {
+        // Autosave off (Live's pill): the session's lines are dropped, nothing reaches Minutes.
+        if lines.is_empty() || !self.st.settings.autosave_captions {
             return;
         }
         let t = clock::local_now();
@@ -2415,12 +2470,21 @@ impl App {
             .enumerate()
             .map(|(i, l)| Sentence { original: l.source.clone(), translation: l.translation.clone(), live: self.st.call.interim && i + 1 == n })
             .collect();
+        if lines != self.st.overlay.shown {
+            self.st.overlay.changed_at = self.st.now;
+        }
         self.st.overlay.shown = lines.clone();
         lines
     }
 
     /// Keep the strip as the settings and the captions say; remember where the person dragged it.
     fn overlay_tick(&mut self) {
+        let running = self.st.capture.running();
+        // A failed register is logged once and not retried every tick.
+        if running != self.overlay_hotkey && !(running && self.st.overlay.hotkey_failed) {
+            self.set_overlay_hotkey(running);
+            self.st.overlay.hotkey_failed = running && !self.overlay_hotkey;
+        }
         if !self.st.settings.overlay.enabled {
             overlay_win::hide();
             return;
@@ -2437,7 +2501,15 @@ impl App {
         }
         let sentences = self.overlay_sentences();
         let settings = self.st.settings.overlay.clone();
-        let content = overlay_win::Content { sentences: poni_core::overlay::visible(&sentences, &settings), settings, paused: self.st.overlay.paused };
+        // Hide when quiet: no new caption for the chosen time (a paused strip or a preview stays).
+        let previewing = self.st.overlay.preview_until > now;
+        if !previewing && !self.st.overlay.paused && poni_core::overlay::quiet(now, self.st.overlay.changed_at, settings.hide_after_s) {
+            overlay_win::hide();
+            return;
+        }
+        let spoken = self.st.settings.source_lang.to_uppercase();
+        let chip = if self.st.settings.translate_captions { format!("{spoken} → {} ▾", self.st.settings.target_lang.to_uppercase()) } else { format!("{spoken} ▾") };
+        let content = overlay_win::Content { sentences: poni_core::overlay::visible(&sentences, &settings), settings, paused: self.st.overlay.paused, chip };
         overlay_win::show(&content, &self.monitor);
     }
 
@@ -2745,6 +2817,7 @@ impl App {
         let new_language = before.source_lang != now.source_lang || before.target_lang != now.target_lang;
         let new_caption_target = new_language || before.translate_captions != now.translate_captions;
         let new_latency = before.latency_mode != now.latency_mode;
+        let new_refine = before.refine_captions != now.refine_captions || before.refine_interval_ms != now.refine_interval_ms;
         if retranslate {
             self.start_lyric_translation();
         }
@@ -2760,6 +2833,11 @@ impl App {
         }
         if new_latency {
             self.apply_latency();
+        }
+        if new_refine {
+            if let Some(svc) = self.services.as_ref() {
+                svc.capture_refine(self.st.settings.refine_captions, self.st.settings.refine_interval_ms);
+            }
         }
         self.st.pomodoro.cfg = self.st.settings.pomodoro.clone();
         // Prayer times: off stops it at once; a new place, or following the location again.
@@ -2858,6 +2936,31 @@ impl App {
             ToggleOverlay => s.overlay.enabled = !s.overlay.enabled,
             PauseOverlay => self.st.overlay.paused = !self.st.overlay.paused,
             CopyOverlay => self.overlay_copy(),
+            SetSpokenLang(code) => s.source_lang = code.into(),
+            SetTargetLang(Some(code)) => {
+                s.target_lang = code.into();
+                s.translate_captions = true;
+            }
+            SetTargetLang(None) => s.translate_captions = false,
+            SetOverlayShow(show) => s.overlay.show = show,
+            StepOverlayFont(step) => {
+                use poni_core::overlay::{FONT_MAX, FONT_MIN};
+                s.overlay.font_size = (s.overlay.font_size as i32 + step).clamp(FONT_MIN as i32, FONT_MAX as i32) as u32;
+            }
+            SetOverlaySentences(n) => s.overlay.sentences = n,
+            SetOverlayFontSize(n) => s.overlay.font_size = n,
+            SetOverlayFace(f) => s.overlay.face = f,
+            ToggleOverlayBold => s.overlay.bold = !s.overlay.bold,
+            ToggleOverlayShadow => s.overlay.shadow = !s.overlay.shadow,
+            SetOverlayOriginalColor(c) => s.overlay.original_color = c,
+            SetOverlayTranslationColor(c) => s.overlay.translation_color = c,
+            SetOverlayBackground(c) => s.overlay.background = c,
+            SetOverlayOpacity(p) => s.overlay.background_opacity = p,
+            SetOverlayAlign(a) => s.overlay.align = a,
+            SetOverlayWidth(p) => s.overlay.width_pct = p,
+            SetOverlaySpot(p) => s.overlay.spot = p.share(),
+            ToggleOverlayTranslationFirst => s.overlay.translation_first = !s.overlay.translation_first,
+            SetOverlayHideAfter(n) => s.overlay.hide_after_s = n,
             TogglePinned => self.st.pinned = !self.st.pinned,
             CentreIsland => s.island_x = None,
             ShowSettings => self.show_settings(&mut Vec::new()),
@@ -3696,6 +3799,24 @@ impl App {
             } else {
                 let _ = UnregisterHotKey(self.helper, HOTKEY_PEEK);
                 self.peek_hotkey = false;
+            }
+        }
+    }
+
+    /// Alt+Shift+O belongs to Kasi only while captions run (the overlay shows nothing otherwise).
+    fn set_overlay_hotkey(&mut self, on: bool) {
+        if on == self.overlay_hotkey {
+            return;
+        }
+        unsafe {
+            if on {
+                match RegisterHotKey(self.helper, HOTKEY_OVERLAY, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, u32::from(b'O')) {
+                    Ok(()) => self.overlay_hotkey = true,
+                    Err(e) => pwarn!("overlay: Alt+Shift+O is taken ({e})"),
+                }
+            } else {
+                let _ = UnregisterHotKey(self.helper, HOTKEY_OVERLAY);
+                self.overlay_hotkey = false;
             }
         }
     }
@@ -5184,6 +5305,11 @@ impl App {
                     }
                 }
                 Command::SaveAsMeeting(id) => self.save_as_meeting(&id),
+                Command::DeleteNote(id) => {
+                    if let Some(s) = self.services.as_ref() {
+                        s.helper_delete(id);
+                    }
+                }
                 Command::ExportNote(id, format) => self.export_note(id, format),
                 Command::HelperPoll => {
                     if let Some(s) = self.services.as_ref() {

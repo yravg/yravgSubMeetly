@@ -449,6 +449,88 @@ fn library_items(st: &AppState) -> Vec<Item> {
     rows
 }
 
+/// Settings › Models › Active right now: a plain summary of what is actually running for speech,
+/// live translation (showing OPUS-MT fast pair vs general LLM vs Whisper), and semantic refine.
+fn active_pipeline_items(st: &AppState) -> Vec<Item> {
+    let mut rows = Vec::new();
+    let (src, tgt) = (st.settings.source_lang.as_str(), st.settings.target_lang.as_str());
+    let pair_name = format!("{} \u{2192} {}", capture::lang_name(src), capture::lang_name(tgt));
+    let lit_item = |label: String, sub: String, light: Light| {
+        let mut it = item(Key::ActiveStatus, &label, Some(&sub), Ctl::None);
+        it.light = Some(light);
+        it
+    };
+
+    // 1. Speech (ASR)
+    if st.ai.speech.enabled && !st.ai.speech.is_local() {
+        rows.push(lit_item(format!("Speech \u{b7} Cloud ({})", st.ai.speech.name()), "Online speech recognition".into(), Light::Ready));
+    } else if let Some(asr) = st.models.catalog.iter().find(|c| c.kind == Kind::Asr && st.models.selected(Kind::Asr).as_deref() == Some(c.id.as_str())) {
+        let light = Light::of(&asr.st);
+        let sub = if asr.st.downloaded { "Local \u{b7} ready on this PC".into() } else { "Local \u{b7} not downloaded yet".into() };
+        rows.push(lit_item(format!("Speech \u{b7} {}", asr.label), sub, light));
+    } else {
+        rows.push(lit_item("Speech \u{b7} Engine not connected".into(), "Start the engine to see the active speech model".into(), Light::Absent));
+    }
+
+    // 2. Live translation (fast tier)
+    let llm_sel = st.models.catalog.iter().find(|c| c.kind == Kind::Translate && st.models.selected(Kind::Translate).as_deref() == Some(c.id.as_str()));
+    let llm_ready = llm_sel.is_some_and(|c| c.st.downloaded);
+    if !st.settings.translate_captions {
+        rows.push(lit_item("Translation \u{b7} Off".into(), "Spoken text only".into(), Light::Absent));
+    } else if st.ai.provider.enabled && !st.ai.provider.is_local() {
+        rows.push(lit_item(format!("Translation \u{b7} Cloud ({})", st.ai.provider.name()), format!("Active for {pair_name}"), Light::Ready));
+    } else if src == tgt {
+        rows.push(lit_item("Translation \u{b7} Same language".into(), format!("{pair_name} \u{b7} no translation needed"), Light::Ready));
+    } else if let Some(pair) = poni_core::library::active_pair(&st.models, src, tgt) {
+        let verified = st.call.last_translate.as_ref().is_some_and(|(via, _)| via == "opus-mt");
+        let suffix = if verified { " \u{b7} verified live" } else { "" };
+        rows.push(lit_item(
+            format!("Translation \u{b7} {} (OPUS-MT fast pair)", pair.label),
+            format!("Active for {pair_name} \u{b7} fast local pair (~100 ms){suffix}"),
+            Light::Ready,
+        ));
+    } else if let Some(llm) = llm_sel.filter(|c| c.st.downloaded) {
+        let tip = poni_core::library::offered_pair(&st.models, src, tgt)
+            .map(|p| format!(" \u{b7} Tip: download {} below for ~5\u{d7} faster live captions", p.label))
+            .unwrap_or_default();
+        rows.push(lit_item(
+            format!("Translation \u{b7} {} (general LLM)", llm.label),
+            format!("Active for {pair_name}{tip}"),
+            Light::Ready,
+        ));
+    } else if tgt == "en" && src != "en" {
+        rows.push(lit_item(
+            "Translation \u{b7} Whisper direct".into(),
+            format!("Active for {pair_name} \u{b7} audio straight to English"),
+            Light::Ready,
+        ));
+    } else {
+        rows.push(lit_item(
+            "Translation \u{b7} Not ready".into(),
+            format!("Download a language pair or translation model for {pair_name}"),
+            Light::Partial,
+        ));
+    }
+
+    // 3. Live parallel & semantic refine
+    if st.settings.refine_captions {
+        let ms = st.settings.refine_interval_ms;
+        let sub = if st.ai.refine_captions && st.ai.agent_view().is_some() {
+            let name = st.ai.agent_view().map_or("agent", |a| a.label.as_str());
+            format!("Translates live every {ms} ms, then refines finished phrases with {name}")
+        } else if let Some(llm) = llm_sel.filter(|_| llm_ready) {
+            format!("Translates live every {ms} ms, then refines finished phrases with {}", llm.label)
+        } else {
+            format!("Translates live every {ms} ms (download a translation LLM for semantic refine on phrase finish)")
+        };
+        rows.push(lit_item(format!("Live refine \u{b7} On ({ms} ms)"), sub, Light::Ready));
+    } else {
+        rows.push(lit_item("Live refine \u{b7} Off".into(), "Waits for each phrase to finish before translating".into(), Light::Absent));
+    }
+
+    rows
+}
+
 /// Settings › Models: one card per kind (Speech, Translation, Language pairs), one row per model
 /// the filter lets through, downloaded first (as the Chrome version lists them): name, kind,
 /// languages, state with its size, this PC's speed once tested, and the buttons that fit
@@ -460,7 +542,7 @@ fn library_blocks(st: &AppState) -> Vec<Block> {
     for (i, e) in library_shown(st, "").iter().enumerate().take(u8::MAX as usize) {
         let acts = e.actions(&st.models);
         let ctl = if acts.is_empty() { Ctl::None } else { Ctl::Choice(acts.iter().map(|a| a.label()).collect(), None) };
-        let mut sub = e.sub(&st.models);
+        let mut sub = e.sub_for(&st.models, &st.settings.source_lang, &st.settings.target_lang);
         if let Some(x) = speed_of(&st.speed, &e.c.id) {
             sub = format!("{sub} \u{b7} {}", speed_note(x));
         }
@@ -536,6 +618,9 @@ pub enum Key {
     DetectMeetings,
     ShowSpeakers,
     TranslateCaptions,
+    RefineCaptions,
+    RefineInterval,
+    ActiveStatus,
     LogCards,
     /// Subtitle overlay (`poni_core::overlay`): its switch, what it shows, its look and behaviour.
     OverlayEnabled,
@@ -920,6 +1005,8 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                     switch(Key::AutoCaptions, "Start captions by themselves", Some("When the PC plays sound (a call, a video, a meeting; not a music app); they stop after it ends"), s.auto_captions),
                     switch(Key::ShowSpeakers, "Show who is speaking", Some("Names the speaker in front of a caption line when the engine could tell (You, Others, Speaker 2); a reading aid, not exact"), s.show_speakers),
                     switch(Key::TranslateCaptions, "Translate captions", Some("A second line in the language under Translate into (English by default)"), s.translate_captions),
+                    switch(Key::RefineCaptions, "Live parallel translation & Refine", Some("Translates continuously while speech plays (uses fast OPUS-MT when downloaded), then semantically refines when the phrase finishes"), s.refine_captions),
+                    item(Key::RefineInterval, "Live refine speed", Some("How often live translation updates while speaking (lower = faster for rapid speech)"), Ctl::Stepper(format!("{} ms", s.refine_interval_ms))),
                     item(Key::LogCards, "Recent lines", Some("Cards of the lines before the caption on Live; Off hides them"), Ctl::Stepper(if s.log_cards == 0 { "Off".to_string() } else { s.log_cards.to_string() })),
                 ],
             ),
@@ -936,7 +1023,10 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
             Block::Group(Some("Languages on this PC"), poni_core::library::language_rows(&st.models).into_iter().map(|(name, text)| item(Key::LibLang, name, Some(&text), Ctl::None)).collect()),
         ],
         Section::Overlay => overlay_blocks(&s.overlay),
-        Section::Models => [Block::Group(Some("Model list"), library_items(st))]
+        Section::Models => [
+            Block::Group(Some("Active right now"), active_pipeline_items(st)),
+            Block::Group(Some("Model list"), library_items(st)),
+        ]
             .into_iter()
             .chain(library_blocks(st))
             .chain([Block::Speed, Block::Group(Some("Models in use: folders and downloads by hand"), [speech_in_use(st), model_items(&st.models, Kind::Translate)].concat())])
@@ -1271,6 +1361,9 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
             return;
         }
         Key::TranslateCaptions => s.translate_captions = !s.translate_captions,
+        Key::RefineCaptions => s.refine_captions = !s.refine_captions,
+        Key::RefineInterval => s.refine_interval_ms = capture::step_refine_ms(s.refine_interval_ms, step),
+        Key::ActiveStatus => return,
         Key::LogCards => s.log_cards = poni_core::history_cards::clamp_count((s.log_cards as i32 + step).clamp(0, poni_core::history_cards::MAX_CARDS as i32) as u8),
         Key::OverlayEnabled => s.overlay.enabled = !s.overlay.enabled,
         Key::OverlayShow => match act {
@@ -2909,6 +3002,33 @@ mod tests {
             _ => None,
         });
         assert!(in_use.is_some_and(|k| k.contains(&Key::ModelPick(Kind::Asr)) && k.contains(&Key::ModelManual(Kind::Asr)) && k.contains(&Key::ModelPick(Kind::Translate))));
+    }
+
+    #[test]
+    fn active_right_now_shows_opus_mt_pair_and_refine_controls_work() {
+        use poni_core::models::parse;
+        let mut st = state();
+        st.settings.source_lang = "en".into();
+        st.settings.target_lang = "id".into();
+        let body = r#"{"models":[{"kind":"asr","id":"org/speech-base","downloaded":true,"bytes":150000000}],
+            "catalog":[{"kind":"asr","id":"org/speech-base","label":"Whisper base","selected":true,"downloaded":true,"bytes":150000000},
+                       {"kind":"translate","id":"org/qwen","label":"Qwen 3 1.7B","selected":true,"downloaded":false,"approxBytes":1100000000},
+                       {"kind":"translate-pair","id":"Helsinki-NLP/opus-mt-en-id","label":"English to Indonesian","approxBytes":291000000,"downloaded":true,"bytes":291000000}]}"#;
+        st.models.apply(Ok(parse(body).unwrap()), 1.0);
+        let active: Vec<(String, String)> = blocks(Section::Models, &st)
+            .into_iter()
+            .find_map(|b| match b {
+                Block::Group(Some("Active right now"), items) => Some(items.into_iter().map(|i| (i.label, i.sub.unwrap_or_default())).collect()),
+                _ => None,
+            })
+            .expect("Active right now card exists");
+        assert!(active.iter().any(|(l, s)| l.contains("OPUS-MT fast pair") && s.contains("English \u{2192} Indonesian")), "{active:?}");
+        assert!(active.iter().any(|(l, _)| l.contains("Live refine") && l.contains("500 ms")), "{active:?}");
+        // Stepping RefineInterval and toggling RefineCaptions updates settings cleanly.
+        apply(&mut st, Key::RefineInterval, Act::Step(-2));
+        assert_eq!(st.settings.refine_interval_ms, 400);
+        apply(&mut st, Key::RefineCaptions, Act::Toggle);
+        assert!(!st.settings.refine_captions);
     }
 
     #[test]

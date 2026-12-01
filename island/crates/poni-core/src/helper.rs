@@ -578,6 +578,16 @@ pub fn post_note(port: u16, body: &str) -> Result<(), String> {
     }
 }
 
+/// `DELETE /notes/<id>`: the meeting is gone from the engine's notes (cannot be undone).
+pub fn delete_note(port: u16, id: &str) -> Result<(), String> {
+    let (code, reply) = request(port, "DELETE", &format!("/notes/{}", crate::urlenc::encode(id)), None)?;
+    if code == 200 {
+        Ok(())
+    } else {
+        Err(serde_json::from_str::<Value>(&reply).ok().and_then(|v| text(&v, "error")).unwrap_or_else(|| format!("The engine said {code}.")))
+    }
+}
+
 /// What `POST /draft` heard: the line and its translation (both empty for a silent window), and
 /// why the translation is missing when it is (`translateState`).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -587,6 +597,10 @@ pub struct Draft {
     pub translate: Option<crate::capture::TranslateState>,
     /// Where the line was heard: "local", or the cloud speech provider ("groq", "openai").
     pub asr_via: String,
+    /// Which translation engine answered: "opus-mt", "llm", "whisper", or a cloud provider id.
+    pub translate_via: String,
+    /// The model repository id that produced the translation (e.g. "Helsinki-NLP/opus-mt-en-id").
+    pub translate_model: String,
 }
 
 impl Draft {
@@ -608,6 +622,8 @@ pub fn parse_draft(code: u16, body: &str) -> Result<Draft, String> {
             translation: text(&v, "translation").unwrap_or_default(),
             translate: text(&v, "translateState").and_then(|s| crate::capture::TranslateState::parse(&s)),
             asr_via: text(&v, "asr_via").unwrap_or_default(),
+            translate_via: text(&v, "translate_via").unwrap_or_default(),
+            translate_model: text(&v, "translate_model").unwrap_or_default(),
         });
     }
     if code == 409 && v.as_ref().and_then(|v| text(v, "code")).as_deref() == Some("model-not-downloaded") {
@@ -625,10 +641,38 @@ pub fn parse_draft(code: u16, body: &str) -> Result<Draft, String> {
 /// it for `GET /live`, which is what the pill reads, except an `interim` (PMM-025): the spoken text
 /// of an utterance still going, with no translation, which the next post replaces.
 pub fn post_draft(port: u16, src: &str, tgt: &str, interim: bool, pcm: &[u8]) -> Result<Draft, String> {
+    post_draft_with(port, src, tgt, interim, false, pcm)
+}
+
+/// `POST /draft`, optionally translating interims in parallel (`translate_interim = true`, using
+/// fast OPUS-MT when downloaded).
+pub fn post_draft_with(port: u16, src: &str, tgt: &str, interim: bool, translate_interim: bool, pcm: &[u8]) -> Result<Draft, String> {
     // shortcut: 25 s wait; a cold model load can take longer, and then the next window retries.
-    let path = if interim { crate::capture::interim_draft_path(src) } else { crate::capture::draft_path(src, tgt) };
+    let path = if interim {
+        if translate_interim && tgt != crate::capture::NO_TRANSLATION {
+            crate::capture::interim_translate_draft_path(src, tgt)
+        } else {
+            crate::capture::interim_draft_path(src)
+        }
+    } else {
+        crate::capture::draft_path(src, tgt)
+    };
     let (code, body) = request_bytes(port, "POST", &path, "application/octet-stream", pcm, Duration::from_secs(25))?;
     parse_draft(code, &body)
+}
+
+/// `POST /translate_refine`: semantic refinement of a finished phrase and its fast draft translation.
+/// Returns `None` when no LLM/agent refiner is available (e.g. 501) or the reply is empty.
+pub fn post_translate_refine(port: u16, src: &str, tgt: &str, text_src: &str, draft: &str) -> Option<String> {
+    let path = format!("/translate_refine?src={src}&tgt={tgt}");
+    let payload = serde_json::json!({ "text": text_src, "draft": draft }).to_string();
+    let (code, body) = request_bytes(port, "POST", &path, "application/json", payload.as_bytes(), Duration::from_secs(15)).ok()?;
+    if code != 200 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(&body).ok()?;
+    let out = text(&v, "text")?.trim().to_string();
+    (!out.is_empty()).then_some(out)
 }
 
 /// Items nobody owns yet (the Talk page asks who).
