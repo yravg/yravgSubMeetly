@@ -294,8 +294,8 @@ fn prayer_w(st: &AppState) -> f32 {
             return w;
         }
     }
-    // Before the first frame: about 7 DIPs a character at 13 semibold.
-    (GLYPH_INSET + MOON + MOON_GAP + 7.0 * prayer_slot_text(prayer).chars().count() as f32 + PRAYER_OK_ROOM).ceil()
+    // Before the first frame: script-aware width estimate.
+    (GLYPH_INSET + MOON + MOON_GAP + super::estimate_text_width(&prayer_slot_text(prayer)) + PRAYER_OK_ROOM).ceil()
 }
 
 /// A filled crescent `d` across centred on `c`: Poni's moon icon, filled
