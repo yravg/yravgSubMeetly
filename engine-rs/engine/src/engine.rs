@@ -390,8 +390,19 @@ impl Ml {
         task: Task,
         wait: std::time::Duration,
     ) -> Result<Option<String>> {
-        self.with_asr_within(wait, |asr| asr.transcribe(pcm, language, task))
-            .map(|segs| segs.map(|s| joined(&s)))
+        self.text_within_with_lang(pcm, language, task, wait)
+            .map(|r| r.map(|(text, _)| text))
+    }
+
+    pub fn text_within_with_lang(
+        &self,
+        pcm: &[f32],
+        language: Option<&str>,
+        task: Task,
+        wait: std::time::Duration,
+    ) -> Result<Option<(String, Option<String>)>> {
+        self.with_asr_within(wait, |asr| asr.transcribe_with_lang(pcm, language, task))
+            .map(|res| res.map(|(segs, lang)| (joined(&segs), lang)))
     }
 
     fn asr_in<R>(

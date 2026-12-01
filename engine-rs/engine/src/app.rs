@@ -137,6 +137,7 @@ pub struct App {
     calendar: Calendar,
     integrations: crate::integrations::Integrations,
     packs: crate::packs::PackStore,
+    lang_lock: Mutex<LangLock>,
 }
 
 impl App {
@@ -188,6 +189,7 @@ impl App {
         Self {
             calendar: Calendar::new(state_dir.clone()),
             packs: crate::packs::PackStore::new(state_dir.clone()),
+            lang_lock: Mutex::new(LangLock::default()),
             state_dir,
             bench,
             models_path,
@@ -789,8 +791,14 @@ impl App {
                 json!({ "source": "", "translation": "" }),
             ));
         }
-        let language = spoken_lang(q.get("language").map(String::as_str).or(Some(src)));
-        let language = (language != "auto").then_some(language.as_str());
+        let requested_lang = spoken_lang(q.get("language").map(String::as_str).or(Some(src)));
+        let session = q.get("session").map(String::as_str).filter(|s| !s.is_empty());
+        let effective_lang = self
+            .lang_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effective_lang(&requested_lang, session, std::time::Instant::now());
+        let language = effective_lang.as_deref();
         // The person's cloud speech service, when on, hears a final line first (within 3 s); on any
         // failure this device hears it in the same request and `asrError` says why. Interims stay here.
         let cloud = if interim {
@@ -803,37 +811,57 @@ impl App {
             Some(Err(e)) => ("local", Some(e), None),
             None => ("local", None, None),
         };
-        let asr = |mut v: Value| -> Value {
-            v["asr_via"] = json!(asr_via);
-            if let Some(e) = &asr_error {
-                v["asrError"] = json!(e);
-            }
-            v
-        };
-        let source = match cloud_text {
-            Some(text) => text,
+        let (source, detected_lang) = match cloud_text {
+            Some(text) => (text, effective_lang.clone()),
             None => {
                 // An interim only goes when the model is free; a final waits less than the island's 25 s.
                 let wait = if interim { 0 } else { 20 };
-                let Some(source) = self.ml.text_within(
+                let Some((source, detected)) = self.ml.text_within_with_lang(
                     &pcm,
                     language,
                     Task::Transcribe,
                     std::time::Duration::from_secs(wait),
                 )?
                 else {
-                    return Ok(self.json_response(
-                        request,
-                        503,
-                        asr(json!({ "code": "busy", "error": "the speech model is still on an earlier caption" })),
-                    ));
+                    let mut busy = json!({
+                        "code": "busy",
+                        "error": "the speech model is still on an earlier caption",
+                        "asr_via": asr_via,
+                    });
+                    if let Some(e) = &asr_error {
+                        busy["asrError"] = json!(e);
+                    }
+                    return Ok(self.json_response(request, 503, busy));
                 };
-                source
+                (source, detected)
             }
         };
         let asr_ms = ms();
         let source = collapse_repeats(&source);
-        if !draft_source_ok(&source, pcm.len()) {
+        let had_speech = draft_source_ok(&source, pcm.len());
+        self.lang_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .observe(
+                &requested_lang,
+                session,
+                had_speech,
+                detected_lang.as_deref(),
+                std::time::Instant::now(),
+            );
+        let used_language = detected_lang
+            .as_deref()
+            .or(language)
+            .unwrap_or(&requested_lang);
+        let asr = |mut v: Value| -> Value {
+            v["asr_via"] = json!(asr_via);
+            v["language"] = json!(used_language);
+            if let Some(e) = &asr_error {
+                v["asrError"] = json!(e);
+            }
+            v
+        };
+        if !had_speech {
             return Ok(self.json_response(
                 request,
                 200,
@@ -2691,6 +2719,72 @@ impl App {
     }
 }
 
+const LANG_LOCK_GAP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Pure session language lock for `/draft` when spoken language is `"auto"`:
+/// locks the first detected language on a window with speech, and unlocks after >30 s
+/// without speech or when the `session` query value changes. Fixed spoken languages
+/// never lock or re-detect.
+#[derive(Default)]
+struct LangLock {
+    session: Option<String>,
+    locked: Option<String>,
+    last_speech: Option<std::time::Instant>,
+}
+
+impl LangLock {
+    fn effective_lang(
+        &mut self,
+        requested: &str,
+        session: Option<&str>,
+        now: std::time::Instant,
+    ) -> Option<String> {
+        if requested != "auto" {
+            return Some(requested.to_string());
+        }
+        if self.session.as_deref() != session {
+            self.session = session.map(str::to_string);
+            self.locked = None;
+            self.last_speech = None;
+        } else if let Some(last) = self.last_speech {
+            if now.saturating_duration_since(last) > LANG_LOCK_GAP {
+                self.locked = None;
+            }
+        }
+        self.locked.clone()
+    }
+
+    fn observe(
+        &mut self,
+        requested: &str,
+        session: Option<&str>,
+        had_speech: bool,
+        detected: Option<&str>,
+        now: std::time::Instant,
+    ) {
+        if requested != "auto" {
+            return;
+        }
+        if self.session.as_deref() != session {
+            self.session = session.map(str::to_string);
+            self.locked = None;
+            self.last_speech = None;
+        }
+        if had_speech {
+            self.last_speech = Some(now);
+            if self.locked.is_none() {
+                if let Some(lang) = detected.filter(|l| !l.is_empty() && *l != "auto") {
+                    self.locked = Some(lang.to_string());
+                }
+            }
+        } else if let Some(last) = self.last_speech {
+            if now.saturating_duration_since(last) > LANG_LOCK_GAP {
+                self.locked = None;
+            }
+        }
+    }
+}
+
 fn apply_draft_source_pack(
     source: &str,
     entries: Option<&[crate::glossary::GlossaryEntry]>,
@@ -3459,5 +3553,55 @@ mod tests {
             "ตรวจสอบ หัวหลุม"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_language_lock_locks_on_speech_and_unlocks_on_gap_or_session_change() {
+        let mut lock = LangLock::default();
+        let t0 = std::time::Instant::now();
+        let s = |secs: u64| t0 + std::time::Duration::from_secs(secs);
+
+        // Silent first window does not lock.
+        assert_eq!(lock.effective_lang("auto", Some("m1"), s(0)), None);
+        lock.observe("auto", Some("m1"), false, Some("en"), s(0));
+        assert_eq!(lock.effective_lang("auto", Some("m1"), s(2)), None);
+
+        // First window with speech locks detected language.
+        lock.observe("auto", Some("m1"), true, Some("id"), s(2));
+        assert_eq!(
+            lock.effective_lang("auto", Some("m1"), s(10)),
+            Some("id".to_string())
+        );
+
+        // Silence within 30 s stays locked; speech refreshes the timer.
+        lock.observe("auto", Some("m1"), false, None, s(25));
+        assert_eq!(
+            lock.effective_lang("auto", Some("m1"), s(32)),
+            Some("id".to_string())
+        );
+        lock.observe("auto", Some("m1"), true, Some("id"), s(32));
+        assert_eq!(
+            lock.effective_lang("auto", Some("m1"), s(60)),
+            Some("id".to_string())
+        );
+
+        // Gap > 30 s without speech unlocks.
+        assert_eq!(lock.effective_lang("auto", Some("m1"), s(63)), None);
+        lock.observe("auto", Some("m1"), true, Some("ms"), s(63));
+        assert_eq!(
+            lock.effective_lang("auto", Some("m1"), s(65)),
+            Some("ms".to_string())
+        );
+
+        // Changed session query value unlocks immediately.
+        assert_eq!(lock.effective_lang("auto", Some("m2"), s(66)), None);
+
+        // Fixed spoken language never locks or re-detects.
+        assert_eq!(
+            lock.effective_lang("th", Some("m2"), s(66)),
+            Some("th".to_string())
+        );
+        lock.observe("th", Some("m2"), true, Some("en"), s(66));
+        assert_eq!(lock.effective_lang("auto", Some("m2"), s(67)), None);
     }
 }

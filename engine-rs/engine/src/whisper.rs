@@ -80,10 +80,20 @@ impl WhisperAsr {
         language: Option<&str>,
         task: Task,
     ) -> Result<Vec<Segment>> {
+        self.transcribe_with_lang(pcm, language, task)
+            .map(|(segs, _)| segs)
+    }
+
+    pub fn transcribe_with_lang(
+        &mut self,
+        pcm: &[f32],
+        language: Option<&str>,
+        task: Task,
+    ) -> Result<(Vec<Segment>, Option<String>)> {
         match self {
-            Self::Candle(asr) => asr.transcribe(pcm, language, task),
+            Self::Candle(asr) => asr.transcribe_with_lang(pcm, language, task),
             #[cfg(feature = "whisper-cpp")]
-            Self::Ggml(asr) => asr.transcribe(pcm, language, task),
+            Self::Ggml(asr) => asr.transcribe_with_lang(pcm, language, task),
         }
     }
 
@@ -482,6 +492,13 @@ impl CandleAsr {
             .to_string())
     }
 
+    fn lang_code_for_token(&self, token_id: u32) -> Option<String> {
+        self.languages
+            .iter()
+            .find(|(_, id)| *id == token_id)
+            .map(|(code, _)| (*code).to_string())
+    }
+
     /// 16 kHz mono → segments with times relative to the start of `pcm`.
     /// shortcut: greedy only (beam_size from engine mode ignored), no
     /// temperature fallback and no conditioning on previous text; add beam
@@ -492,6 +509,16 @@ impl CandleAsr {
         language: Option<&str>,
         task: Task,
     ) -> Result<Vec<Segment>> {
+        self.transcribe_with_lang(pcm, language, task)
+            .map(|(segs, _)| segs)
+    }
+
+    pub fn transcribe_with_lang(
+        &mut self,
+        pcm: &[f32],
+        language: Option<&str>,
+        task: Task,
+    ) -> Result<(Vec<Segment>, Option<String>)> {
         let content_frames = pcm.len() / w::HOP_LENGTH;
         // faster-whisper: log-mel of the audio plus 160 samples only; a short
         // last window is zero-padded in mel space (not log-mel silence).
@@ -508,6 +535,7 @@ impl CandleAsr {
             Task::Translate => self.translate,
         };
         let mut lang_token = language.map(|code| self.language_token(code)).transpose()?;
+        let mut detected_lang = language.map(str::to_string);
         let mut out = Vec::new();
         let mut seek = 0usize;
         while seek < content_frames {
@@ -523,6 +551,7 @@ impl CandleAsr {
                 None => {
                     let id = self.detect_language(&features)?;
                     lang_token = Some(id);
+                    detected_lang = self.lang_code_for_token(id);
                     id
                 }
             };
@@ -581,7 +610,7 @@ impl CandleAsr {
             }
             seek += advance.max(1);
         }
-        Ok(out)
+        Ok((out, detected_lang))
     }
 }
 

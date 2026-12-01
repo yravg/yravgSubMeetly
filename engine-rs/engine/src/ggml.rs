@@ -95,6 +95,16 @@ mod run {
             language: Option<&str>,
             task: Task,
         ) -> Result<Vec<Segment>> {
+            self.transcribe_with_lang(pcm, language, task)
+                .map(|(segs, _)| segs)
+        }
+
+        pub fn transcribe_with_lang(
+            &mut self,
+            pcm: &[f32],
+            language: Option<&str>,
+            task: Task,
+        ) -> Result<(Vec<Segment>, Option<String>)> {
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
             params.set_language(Some(language.unwrap_or("auto")));
             params.set_translate(matches!(task, Task::Translate));
@@ -108,6 +118,9 @@ mod run {
             self.state
                 .full(params, pcm)
                 .map_err(|e| anyhow::anyhow!("whisper.cpp: {e}"))?;
+            let detected = whisper_rs::get_lang_str(self.state.full_lang_id_from_state())
+                .map(str::to_string)
+                .or_else(|| language.map(str::to_string));
             let mut segments = Vec::new();
             for i in 0..self.state.full_n_segments() {
                 let Some(seg) = self.state.get_segment(i) else {
@@ -126,7 +139,7 @@ mod run {
                     });
                 }
             }
-            Ok(segments)
+            Ok((segments, detected))
         }
     }
 
