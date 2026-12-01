@@ -85,7 +85,7 @@ pub fn fetch_files(
 /// f32 on CPU and 16/20 vs 4/20 on the Indonesian meaning check.
 pub const DEFAULT_TRANSLATE_MODEL: &str = "unsloth/Qwen3-1.7B-GGUF";
 
-const LANG_NAMES: [(&str, &str); 20] = [
+const LANG_NAMES: [(&str, &str); 27] = [
     ("en", "English"),
     ("zh", "Simplified Chinese"),
     ("ja", "Japanese"),
@@ -104,6 +104,13 @@ const LANG_NAMES: [(&str, &str); 20] = [
     ("th", "Thai"),
     ("vi", "Vietnamese"),
     ("id", "Indonesian"),
+    ("ms", "Malay"),
+    ("tl", "Filipino"),
+    ("my", "Burmese"),
+    ("km", "Khmer"),
+    ("lo", "Lao"),
+    ("ta", "Tamil"),
+    ("tet", "Tetum"),
     ("uk", "Ukrainian"),
     ("auto", "the source language"),
 ];
@@ -122,12 +129,160 @@ pub fn norm_lang(value: Option<&str>, fallback: &str) -> String {
         return fallback.to_string();
     }
     let base = code.split('-').next().unwrap_or("");
+    if code == "fil" || base == "fil" {
+        return "tl".to_string();
+    }
     for candidate in [code.as_str(), base] {
         if LANG_NAMES.iter().any(|(c, _)| *c == candidate) {
+            // Tetum is a translation target only: Whisper does not know it as a spoken language.
+            if candidate == "tet" && fallback == "auto" {
+                return "auto".to_string();
+            }
             return candidate.to_string();
         }
     }
     fallback.to_string()
+}
+
+/// Normalize a spoken language code (`tet` becomes `auto`, `fil` becomes `tl`).
+pub fn spoken_lang(value: Option<&str>) -> String {
+    let code = norm_lang(value, "auto");
+    if code == "tet" {
+        "auto".to_string()
+    } else {
+        code
+    }
+}
+
+fn register_note(tgt: &str) -> Option<&'static str> {
+    match tgt {
+        "id" => Some("Use standard business Indonesian; keep Bapak/Ibu forms of address."),
+        "ms" => Some("Use standard Malaysian Malay (Bahasa Melayu), not Indonesian."),
+        "th" => Some("Use polite, neutral business Thai."),
+        "vi" => Some("Use natural business Vietnamese with full diacritics."),
+        "tl" => Some(
+            "Use Filipino as spoken in Philippine offices; technical terms may stay in English.",
+        ),
+        "km" => Some("Write standard Khmer."),
+        "lo" => Some("Write standard Lao."),
+        "my" => Some("Write Burmese in Unicode Myanmar script, not Zawgyi."),
+        "ta" => Some("Write standard Tamil."),
+        "tet" => Some("Write Tetum (Tetun Dili) as used in Timor-Leste."),
+        _ => None,
+    }
+}
+
+fn fast_token_cap(text: &str, tgt: &str) -> usize {
+    let base = text.trim().chars().count().clamp(48, 256);
+    if matches!(tgt, "th" | "lo" | "km" | "my" | "ta") {
+        (base * 3).min(512)
+    } else {
+        base
+    }
+}
+
+fn is_han(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{2FA1F}'
+    )
+}
+
+fn is_kana(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3040}'..='\u{309F}'
+            | '\u{30A0}'..='\u{30FF}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{FF66}'..='\u{FF9F}'
+    )
+}
+
+fn char_matches_script(c: char, tgt: &str) -> Option<bool> {
+    Some(match tgt {
+        "th" => matches!(c, '\u{0E00}'..='\u{0E7F}'),
+        "lo" => matches!(c, '\u{0E80}'..='\u{0EFF}'),
+        "km" => matches!(c, '\u{1780}'..='\u{17FF}' | '\u{19E0}'..='\u{19FF}'),
+        "my" => {
+            matches!(c, '\u{1000}'..='\u{109F}' | '\u{A9E0}'..='\u{A9FF}' | '\u{AA60}'..='\u{AA7F}')
+        }
+        "ta" => matches!(c, '\u{0B80}'..='\u{0BFF}'),
+        "zh" => is_han(c),
+        "ja" => is_han(c) || is_kana(c),
+        "ko" => matches!(
+            c,
+            '\u{1100}'..='\u{11FF}'
+                | '\u{3130}'..='\u{318F}'
+                | '\u{A960}'..='\u{A97F}'
+                | '\u{AC00}'..='\u{D7AF}'
+                | '\u{D7B0}'..='\u{D7FF}'
+        ),
+        "ar" => matches!(
+            c,
+            '\u{0600}'..='\u{06FF}'
+                | '\u{0750}'..='\u{077F}'
+                | '\u{08A0}'..='\u{08FF}'
+                | '\u{FB50}'..='\u{FDFF}'
+                | '\u{FE70}'..='\u{FEFF}'
+        ),
+        "hi" => matches!(c, '\u{0900}'..='\u{097F}' | '\u{A8E0}'..='\u{A8FF}'),
+        "ru" | "uk" => matches!(
+            c,
+            '\u{0400}'..='\u{04FF}'
+                | '\u{0500}'..='\u{052F}'
+                | '\u{2DE0}'..='\u{2DFF}'
+                | '\u{A640}'..='\u{A69F}'
+        ),
+        _ => return None,
+    })
+}
+
+/// True when at least half of the letters in `text` belong to the expected script for `tgt`.
+/// Targets without a distinct non-Latin script check, or texts with no letters, always pass.
+pub fn script_ok(text: &str, tgt: &str) -> bool {
+    let mut total = 0usize;
+    let mut matched = 0usize;
+    for c in text.chars() {
+        if !c.is_alphabetic() {
+            continue;
+        }
+        let Some(ok) = char_matches_script(c, tgt) else {
+            return true;
+        };
+        total += 1;
+        if ok {
+            matched += 1;
+        }
+    }
+    total == 0 || matched * 2 >= total
+}
+
+/// Run a translation generator and retry once with an explicit script instruction if the first
+/// answer comes back in the wrong script. Keep the retry's answer only if it passes `script_ok`.
+pub fn translate_with_script_retry<F>(
+    system: &str,
+    user: &str,
+    tgt: &str,
+    max_tokens: usize,
+    mut generate: F,
+) -> Result<String>
+where
+    F: FnMut(&str, &str, usize) -> Result<String>,
+{
+    let first = first_line(&generate(system, user, max_tokens)?);
+    if script_ok(&first, tgt) {
+        return Ok(first);
+    }
+    let retry_system = format!("{system} Write only in {} script.", lang_name(tgt));
+    let retry = first_line(&generate(&retry_system, user, max_tokens)?);
+    if script_ok(&retry, tgt) {
+        Ok(retry)
+    } else {
+        Ok(first)
+    }
 }
 
 /// The sentence that pins the output language. Qwen2.5-0.5B ignores a bare "X → Y" and
@@ -150,31 +305,78 @@ fn answer_in(src: &str, tgt: &str) -> String {
 
 /// (system, user, max_tokens) for `/translate`.
 pub fn translate_prompt(text: &str, src: &str, tgt: &str, fast: bool) -> (String, String, usize) {
+    translate_prompt_with_hints(text, src, tgt, fast, None)
+}
+
+/// Build the single-line glossary hint appended to the local LLM system prompt when pack terms
+/// appear in the fixed source caption.
+pub fn term_hints_line(
+    text: &str,
+    entries: &[crate::glossary::GlossaryEntry],
+    tgt: &str,
+) -> Option<String> {
+    let found = crate::glossary::terms_in_text(text, entries);
+    if found.is_empty() {
+        return None;
+    }
+    let mut keep = Vec::new();
+    let mut translate = Vec::new();
+    for entry in found {
+        if let Some(tr) = crate::glossary::translation_for(&entry.translation, tgt) {
+            translate.push((entry.term.as_str(), tr));
+        } else {
+            keep.push(entry.term.as_str());
+        }
+    }
+    let mut parts = Vec::new();
+    if !keep.is_empty() {
+        parts.push(format!(
+            "Keep these terms exactly as written: {}.",
+            keep.join(", ")
+        ));
+    }
+    for (term, tr) in translate {
+        parts.push(format!("Translate {term} as {tr}."));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// (system, user, max_tokens) for `/translate` with optional glossary term hints.
+pub fn translate_prompt_with_hints(
+    text: &str,
+    src: &str,
+    tgt: &str,
+    fast: bool,
+    hints: Option<&str>,
+) -> (String, String, usize) {
     let answer = answer_in(src, tgt);
-    if fast {
-        (
-            format!(
-                "You translate {} subtitles into {}. {answer} Output ONLY the {} translation, concise.",
-                lang_name(src),
-                lang_name(tgt),
-                lang_name(tgt)
-            ),
-            text.trim().to_string(),
-            // The decode stops at end of sentence; the cap only has to fit the longest caption
-            // (about one token per source character covers Thai and Japanese output).
-            text.trim().chars().count().clamp(48, 256),
+    let mut system = if fast {
+        format!(
+            "You translate {} subtitles into {}. {answer} Output ONLY the {} translation, concise.",
+            lang_name(src),
+            lang_name(tgt),
+            lang_name(tgt)
         )
     } else {
-        (
-            format!(
-                "You are a professional subtitle translator. Translate the user's text from {} to {}. {answer} Keep it natural and concise, preserve meaning and tone. \
-                 Output ONLY the translation — no notes, no quotes, no explanations.",
-                lang_name(src),
-                lang_name(tgt)
-            ),
-            text.to_string(),
-            256,
+        format!(
+            "You are a professional subtitle translator. Translate the user's text from {} to {}. {answer} Keep it natural and concise, preserve meaning and tone. \
+             Output ONLY the translation — no notes, no quotes, no explanations.",
+            lang_name(src),
+            lang_name(tgt)
         )
+    };
+    if let Some(note) = register_note(tgt) {
+        system.push(' ');
+        system.push_str(note);
+    }
+    if let Some(h) = hints.map(str::trim).filter(|s| !s.is_empty()) {
+        system.push(' ');
+        system.push_str(h);
+    }
+    if fast {
+        (system, text.trim().to_string(), fast_token_cap(text, tgt))
+    } else {
+        (system, text.to_string(), 256)
     }
 }
 
@@ -466,8 +668,21 @@ impl Translator {
     }
 
     pub fn translate(&mut self, text: &str, src: &str, tgt: &str, fast: bool) -> Result<String> {
-        let (system, user, max_tokens) = translate_prompt(text, src, tgt, fast);
-        Ok(first_line(&self.generate(&system, &user, max_tokens)?))
+        self.translate_with_hints(text, src, tgt, fast, None)
+    }
+
+    pub fn translate_with_hints(
+        &mut self,
+        text: &str,
+        src: &str,
+        tgt: &str,
+        fast: bool,
+        hints: Option<&str>,
+    ) -> Result<String> {
+        let (system, user, max_tokens) = translate_prompt_with_hints(text, src, tgt, fast, hints);
+        translate_with_script_retry(&system, &user, tgt, max_tokens, |sys, usr, max| {
+            self.generate(sys, usr, max)
+        })
     }
 
     pub fn refine(&mut self, text: &str, draft: &str, src: &str, tgt: &str) -> Result<String> {
@@ -503,9 +718,9 @@ mod tests {
         assert_eq!((user.as_str(), max), ("hello", 48));
         // A live caption is never cut: the whole sentence goes in and the cap grows with it.
         let long = "word ".repeat(40);
-        let (_, user, max) = translate_prompt(&long, "en", "th", true);
+        let (_, user, max) = translate_prompt(&long, "en", "id", true);
         assert_eq!((user.as_str(), max), (long.trim(), 199));
-        assert_eq!(translate_prompt(&"w".repeat(900), "en", "th", true).2, 256);
+        assert_eq!(translate_prompt(&"w".repeat(900), "en", "id", true).2, 256);
         let (system, _, max) = translate_prompt("hi", "auto", "id", false);
         assert!(system.starts_with(
             "You are a professional subtitle translator. Translate the user's text from the source language to Indonesian. Always answer in Indonesian, never in English. Keep it natural"
@@ -582,5 +797,195 @@ mod tests {
         );
         let (system, _, _) = translate_prompt("hi", "auto", "en", true);
         assert!(system.contains("Always answer in English."), "{system}");
+    }
+
+    #[test]
+    fn asean_codes_fil_alias_and_tetum_target_only() {
+        for (code, name) in [
+            ("ms", "Malay"),
+            ("tl", "Filipino"),
+            ("my", "Burmese"),
+            ("km", "Khmer"),
+            ("lo", "Lao"),
+            ("ta", "Tamil"),
+            ("tet", "Tetum"),
+        ] {
+            assert_eq!(norm_lang(Some(code), "en"), code);
+            assert_eq!(lang_name(code), name);
+        }
+        assert_eq!(norm_lang(Some("fil"), "en"), "tl");
+        assert_eq!(norm_lang(Some("fil-PH"), "auto"), "tl");
+        assert_eq!(norm_lang(Some("FIL_ph"), "en"), "tl");
+        // Tetum is target-only: as a spoken language it becomes auto.
+        assert_eq!(norm_lang(Some("tet"), "en"), "tet");
+        assert_eq!(norm_lang(Some("tet"), "auto"), "auto");
+        assert_eq!(spoken_lang(Some("tet")), "auto");
+        assert_eq!(spoken_lang(Some("fil-PH")), "tl");
+        assert_eq!(spoken_lang(Some("ms")), "ms");
+    }
+
+    #[test]
+    fn register_lines_are_appended_for_asean_targets() {
+        let cases = [
+            (
+                "id",
+                "Use standard business Indonesian; keep Bapak/Ibu forms of address.",
+            ),
+            (
+                "ms",
+                "Use standard Malaysian Malay (Bahasa Melayu), not Indonesian.",
+            ),
+            ("th", "Use polite, neutral business Thai."),
+            ("vi", "Use natural business Vietnamese with full diacritics."),
+            (
+                "tl",
+                "Use Filipino as spoken in Philippine offices; technical terms may stay in English.",
+            ),
+            ("km", "Write standard Khmer."),
+            ("lo", "Write standard Lao."),
+            (
+                "my",
+                "Write Burmese in Unicode Myanmar script, not Zawgyi.",
+            ),
+            ("ta", "Write standard Tamil."),
+            ("tet", "Write Tetum (Tetun Dili) as used in Timor-Leste."),
+        ];
+        for (tgt, want) in cases {
+            for fast in [true, false] {
+                let (system, _, _) = translate_prompt("Good morning.", "en", tgt, fast);
+                assert!(system.ends_with(want), "{tgt} fast={fast}: {system}");
+                assert!(!system.contains('\n') && !system.contains("  "), "{system}");
+            }
+        }
+    }
+
+    #[test]
+    fn multi_token_scripts_triple_the_fast_cap_up_to_512() {
+        for tgt in ["th", "lo", "km", "my", "ta"] {
+            assert_eq!(translate_prompt("hello", "en", tgt, true).2, 144);
+            assert_eq!(translate_prompt(&"a".repeat(100), "en", tgt, true).2, 300);
+            assert_eq!(translate_prompt(&"a".repeat(200), "en", tgt, true).2, 512);
+            assert_eq!(translate_prompt(&"a".repeat(900), "en", tgt, true).2, 512);
+        }
+        assert_eq!(translate_prompt("hello", "en", "ms", true).2, 48);
+        assert_eq!(translate_prompt(&"a".repeat(900), "en", "ms", true).2, 256);
+    }
+
+    #[test]
+    fn script_ok_checks_expected_script_ratio() {
+        assert!(script_ok("สวัสดีครับ", "th"));
+        assert!(!script_ok("Hello world", "th"));
+        assert!(script_ok("SIMOPS สวัสดีครับทุกท่าน", "th"));
+        assert!(script_ok("ສະບາຍດີ", "lo"));
+        assert!(!script_ok("Sabaidee", "lo"));
+        assert!(script_ok("សួស្តី", "km"));
+        assert!(script_ok("မင်္ဂလာပါ", "my"));
+        assert!(script_ok("வணக்கம்", "ta"));
+        assert!(script_ok("你好世界", "zh"));
+        assert!(script_ok("こんにちは世界", "ja"));
+        assert!(script_ok("안녕하세요", "ko"));
+        assert!(script_ok("مرحبا", "ar"));
+        assert!(script_ok("नमस्ते", "hi"));
+        assert!(script_ok("Привет", "ru"));
+        assert!(script_ok("Привіт", "uk"));
+        // Latin-script or unchecked targets always pass, as do numbers/empty strings.
+        assert!(script_ok("Selamat pagi", "id"));
+        assert!(script_ok("12345!", "th"));
+        assert!(script_ok("", "th"));
+    }
+
+    #[test]
+    fn wrong_script_answer_is_retried_once_and_kept_only_when_it_passes() {
+        // Passes on first try -> called once.
+        let mut calls = Vec::new();
+        let out = translate_with_script_retry("sys", "hi", "th", 64, |sys, _, _| {
+            calls.push(sys.to_string());
+            Ok("สวัสดี".to_string())
+        })
+        .unwrap();
+        assert_eq!(out, "สวัสดี");
+        assert_eq!(calls.len(), 1);
+
+        // Fails first, retry passes -> keep retry and verify retry prompt.
+        let mut calls = Vec::new();
+        let out = translate_with_script_retry("sys", "hi", "th", 64, |sys, _, _| {
+            calls.push(sys.to_string());
+            if calls.len() == 1 {
+                Ok("Sawasdee".to_string())
+            } else {
+                Ok("สวัสดี".to_string())
+            }
+        })
+        .unwrap();
+        assert_eq!(out, "สวัสดี");
+        assert_eq!(calls.len(), 2);
+        assert!(
+            calls[1].ends_with("Write only in Thai script."),
+            "{}",
+            calls[1]
+        );
+
+        // Fails first, retry also fails -> keep first.
+        let mut calls = 0;
+        let out = translate_with_script_retry("sys", "hi", "my", 64, |_, _, _| {
+            calls += 1;
+            Ok(if calls == 1 { "Mingalaba" } else { "Hello" }.to_string())
+        })
+        .unwrap();
+        assert_eq!(out, "Mingalaba");
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn term_hints_line_formats_keep_and_translate_instructions() {
+        use crate::glossary::GlossaryEntry;
+        let entries = vec![
+            GlossaryEntry {
+                term: "SIMOPS".into(),
+                heard: vec!["sim ops".into()],
+                translation: String::new(),
+            },
+            GlossaryEntry {
+                term: "PTTEP".into(),
+                heard: vec![],
+                translation: String::new(),
+            },
+            GlossaryEntry {
+                term: "wellhead".into(),
+                heard: vec![],
+                translation: "id:kepala sumur|th:หัวหลุม".into(),
+            },
+            GlossaryEntry {
+                term: "RFSU".into(),
+                heard: vec![],
+                translation: String::new(),
+            },
+        ];
+        // No matching terms -> None.
+        assert_eq!(
+            term_hints_line("Good morning everyone.", &entries, "id"),
+            None
+        );
+
+        // Keep-only + target-language translation form.
+        let hint =
+            term_hints_line("PTTEP approved SIMOPS at the wellhead.", &entries, "id").unwrap();
+        assert_eq!(
+            hint,
+            "Keep these terms exactly as written: SIMOPS, PTTEP. Translate wellhead as kepala sumur."
+        );
+
+        // Target without a per-language form falls back to keep-as-written.
+        let hint_vi = term_hints_line("Check the wellhead for SIMOPS.", &entries, "vi").unwrap();
+        assert_eq!(
+            hint_vi,
+            "Keep these terms exactly as written: SIMOPS, wellhead."
+        );
+
+        // Attached to translate_prompt_with_hints without newlines or double spaces.
+        let (system, _, _) =
+            translate_prompt_with_hints("Check wellhead", "en", "th", true, Some(&hint));
+        assert!(system.ends_with(&hint), "{system}");
+        assert!(!system.contains('\n') && !system.contains("  "), "{system}");
     }
 }

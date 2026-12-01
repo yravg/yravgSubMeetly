@@ -386,6 +386,12 @@ fn lang_name(code: &str) -> String {
         "tr" => "Turkish",
         "nl" => "Dutch",
         "ms" => "Malay",
+        "tl" => "Filipino",
+        "my" => "Burmese",
+        "km" => "Khmer",
+        "lo" => "Lao",
+        "ta" => "Tamil",
+        "tet" => "Tetum",
         other => return other.to_string(),
     }
     .to_string()
@@ -402,6 +408,7 @@ pub fn lang_code(provider: Provider, code: &str, target: bool) -> String {
         return "auto".into();
     }
     match provider {
+        // https://fanyi-api.baidu.com/doc/21
         Provider::Baidu => match c.as_str() {
             "ja" => "jp",
             "ko" => "kor",
@@ -409,6 +416,12 @@ pub fn lang_code(provider: Provider, code: &str, target: bool) -> String {
             "es" => "spa",
             "ar" => "ara",
             "vi" => "vie",
+            "ms" => "may",
+            "tl" => "fil",
+            "my" => "bur",
+            "km" => "hkm",
+            "lo" => "lao",
+            "ta" => "tam",
             other => other,
         }
         .to_string(),
@@ -1019,12 +1032,31 @@ mod tests {
     fn language_codes_follow_each_providers_names() {
         assert_eq!(lang_code(Provider::Baidu, "ja", true), "jp");
         assert_eq!(lang_code(Provider::Baidu, "ko", true), "kor");
+        assert_eq!(lang_code(Provider::Baidu, "ms", true), "may");
+        assert_eq!(lang_code(Provider::Baidu, "tl", true), "fil");
+        assert_eq!(lang_code(Provider::Baidu, "my", true), "bur");
+        assert_eq!(lang_code(Provider::Baidu, "km", true), "hkm");
+        assert_eq!(lang_code(Provider::Baidu, "lo", true), "lao");
+        assert_eq!(lang_code(Provider::Baidu, "ta", true), "tam");
         assert_eq!(lang_code(Provider::Youdao, "zh", true), "zh-CHS");
         assert_eq!(lang_code(Provider::Google, "zh", false), "zh-CN");
+        assert_eq!(lang_code(Provider::Google, "tet", true), "tet");
         assert_eq!(lang_code(Provider::DeepL, "en", true), "EN-US");
         assert_eq!(lang_code(Provider::DeepL, "en", false), "EN");
+        assert_eq!(lang_code(Provider::DeepL, "ms", true), "MS");
         assert_eq!(lang_code(Provider::MTran, "zh", true), "zh-Hans");
         assert_eq!(lang_code(Provider::Libre, "", false), "auto");
+        for (code, name) in [
+            ("ms", "Malay"),
+            ("tl", "Filipino"),
+            ("my", "Burmese"),
+            ("km", "Khmer"),
+            ("lo", "Lao"),
+            ("ta", "Tamil"),
+            ("tet", "Tetum"),
+        ] {
+            assert_eq!(lang_name(code), name);
+        }
     }
 
     #[test]

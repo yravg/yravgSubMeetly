@@ -32,7 +32,7 @@ use crate::notes::{
 };
 use crate::protocol::{AskReply, Request, Response};
 use crate::state::{now_epoch_secs, now_utc_iso};
-use crate::translate::norm_lang;
+use crate::translate::{norm_lang, spoken_lang};
 use crate::whisper::Task;
 
 const ENGINE_MODES: [&str; 3] = ["fast", "balanced", "accurate"];
@@ -53,8 +53,9 @@ const UI_RESKINS: [&str; 12] = [
     "modern",
 ];
 const UI_SURFACES: [&str; 3] = ["overlay", "island", "both"];
-const TARGET_LANGS: [&str; 11] = [
-    "en", "zh", "de", "fr", "es", "ru", "it", "id", "vi", "ja", "ko",
+const TARGET_LANGS: [&str; 20] = [
+    "en", "zh", "de", "fr", "es", "ru", "it", "pt", "id", "ms", "th", "vi", "tl", "my", "km", "lo",
+    "ta", "tet", "ja", "ko",
 ];
 /// Turns of the conversation the model sees, and the longest answer it gives.
 const ASK_HISTORY: usize = 6;
@@ -135,6 +136,9 @@ pub struct App {
     live_lines: Mutex<std::collections::VecDeque<Value>>,
     calendar: Calendar,
     integrations: crate::integrations::Integrations,
+    packs: crate::packs::PackStore,
+    lang_lock: Mutex<LangLock>,
+    session_ctx: Mutex<SessionContext>,
 }
 
 impl App {
@@ -185,6 +189,9 @@ impl App {
             });
         Self {
             calendar: Calendar::new(state_dir.clone()),
+            packs: crate::packs::PackStore::new(state_dir.clone()),
+            lang_lock: Mutex::new(LangLock::default()),
+            session_ctx: Mutex::new(SessionContext::default()),
             state_dir,
             bench,
             models_path,
@@ -396,6 +403,11 @@ impl App {
                 let (prefs, stored) = self.load_ui_prefs();
                 self.json_response(request, 200, json!({ "prefs": prefs, "stored": stored }))
             }
+            "/packs" => self.json_response(
+                request,
+                200,
+                json!({ "field": self.active_field(), "packs": self.packs.list() }),
+            ),
             _ => {
                 if let Some(rest) = path.strip_prefix("/notes/") {
                     let note_id = percent_decode(rest);
@@ -437,6 +449,7 @@ impl App {
             "/engine/models" => self.post_engine_models(request),
             "/engine/models/location" => self.post_models_location(request),
             "/ui-prefs" => self.post_ui_prefs(request),
+            "/packs/heard" => self.post_packs_heard(request),
             "/diarize" => self.post_diarize(request),
             "/notes/export" => self.post_notes_export(request),
             "/notes" => self.post_notes(request),
@@ -625,14 +638,14 @@ impl App {
 
     fn ml_route(&self, request: &Request, path: &str) -> anyhow::Result<Response> {
         let q = query(&request.target);
-        let language = q.get("language").cloned().unwrap_or_else(|| "auto".into());
+        let language = spoken_lang(q.get("language").map(String::as_str));
         let task = if q.get("task").map(String::as_str) == Some("translate") {
             Task::Translate
         } else {
             Task::Transcribe
         };
         let lang = |code: &str| (!code.is_empty() && code != "auto").then(|| code.to_string());
-        let src = norm_lang(q.get("src").map(String::as_str), "auto");
+        let src = spoken_lang(q.get("src").map(String::as_str));
         let tgt = target_lang(q.get("tgt").map(String::as_str));
         let accurate = self.load_engine_mode() == "accurate";
         let started = std::time::Instant::now();
@@ -780,8 +793,41 @@ impl App {
                 json!({ "source": "", "translation": "" }),
             ));
         }
-        let language = q.get("language").map(String::as_str).unwrap_or(src);
-        let language = (!language.is_empty() && language != "auto").then_some(language);
+        let requested_lang = spoken_lang(q.get("language").map(String::as_str).or(Some(src)));
+        let session = q
+            .get("session")
+            .map(String::as_str)
+            .filter(|s| !s.is_empty());
+        let effective_lang = self
+            .lang_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effective_lang(&requested_lang, session, std::time::Instant::now());
+        let language = effective_lang.as_deref();
+        let field = self.resolve_draft_field(q);
+        let pack_entries = self.packs.entries(&field);
+        let speech_prompt = {
+            let mut ctx = self.session_ctx.lock().unwrap_or_else(|e| e.into_inner());
+            ctx.sync_session(session);
+            let prev = q
+                .get("prev")
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| (!ctx.last_final.is_empty()).then_some(ctx.last_final.as_str()));
+            let pack_terms: Vec<String> = pack_entries
+                .as_deref()
+                .map(|entries| entries.iter().map(|e| e.term.clone()).collect())
+                .unwrap_or_default();
+            crate::speech_prompt::build_prompt(
+                prev,
+                &pack_terms,
+                &ctx.heard_terms,
+                language.or(Some(requested_lang.as_str())),
+                crate::speech_prompt::MAX_PROMPT_CHARS,
+                None,
+            )
+        };
+        let prompt_arg = (!speech_prompt.is_empty()).then_some(speech_prompt.as_str());
         // The person's cloud speech service, when on, hears a final line first (within 3 s); on any
         // failure this device hears it in the same request and `asrError` says why. Interims stay here.
         let cloud = if interim {
@@ -794,43 +840,76 @@ impl App {
             Some(Err(e)) => ("local", Some(e), None),
             None => ("local", None, None),
         };
+        let (source, detected_lang) = match cloud_text {
+            Some(text) => (text, effective_lang.clone()),
+            None => {
+                // An interim only goes when the model is free; a final waits less than the island's 25 s.
+                let wait = if interim { 0 } else { 20 };
+                let Some((source, detected)) = self.ml.text_within_with_prompt(
+                    &pcm,
+                    language,
+                    Task::Transcribe,
+                    prompt_arg,
+                    std::time::Duration::from_secs(wait),
+                )?
+                else {
+                    let mut busy = json!({
+                        "code": "busy",
+                        "error": "the speech model is still on an earlier caption",
+                        "asr_via": asr_via,
+                    });
+                    if let Some(e) = &asr_error {
+                        busy["asrError"] = json!(e);
+                    }
+                    return Ok(self.json_response(request, 503, busy));
+                };
+                (source, detected)
+            }
+        };
+        let asr_ms = ms();
+        let source = collapse_repeats(&source);
+        let had_speech = draft_source_ok(&source, pcm.len())
+            && !crate::speech_prompt::is_prompt_echo(&source, &speech_prompt);
+        self.lang_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .observe(
+                &requested_lang,
+                session,
+                had_speech,
+                detected_lang.as_deref(),
+                std::time::Instant::now(),
+            );
+        let used_language = detected_lang
+            .as_deref()
+            .or(language)
+            .unwrap_or(&requested_lang);
         let asr = |mut v: Value| -> Value {
             v["asr_via"] = json!(asr_via);
+            v["language"] = json!(used_language);
             if let Some(e) = &asr_error {
                 v["asrError"] = json!(e);
             }
             v
         };
-        let source = match cloud_text {
-            Some(text) => text,
-            None => {
-                // An interim only goes when the model is free; a final waits less than the island's 25 s.
-                let wait = if interim { 0 } else { 20 };
-                let Some(source) = self.ml.text_within(
-                    &pcm,
-                    language,
-                    Task::Transcribe,
-                    std::time::Duration::from_secs(wait),
-                )?
-                else {
-                    return Ok(self.json_response(
-                        request,
-                        503,
-                        asr(json!({ "code": "busy", "error": "the speech model is still on an earlier caption" })),
-                    ));
-                };
-                source
-            }
-        };
-        let asr_ms = ms();
-        let source = collapse_repeats(&source);
-        if !draft_source_ok(&source, pcm.len()) {
+        if !had_speech {
             return Ok(self.json_response(
                 request,
                 200,
                 asr(json!({ "source": "", "translation": "", "ms": ms(), "asr_ms": asr_ms })),
             ));
         }
+        let (source, fixes) = apply_draft_source_pack(&source, pack_entries.as_deref());
+        if !interim {
+            let mut ctx = self.session_ctx.lock().unwrap_or_else(|e| e.into_inner());
+            ctx.record_final(session, &source, pack_entries.as_deref());
+        }
+        let with_fixes = |mut v: Value| -> Value {
+            if fixes > 0 {
+                v["fixes"] = json!(fixes);
+            }
+            asr(v)
+        };
         // The person's translation provider, when one is on: its answer is the caption's translation.
         // On any failure the local model below answers and `translateError` says why.
         let mut provider_error: Option<String> = None;
@@ -844,7 +923,7 @@ impl App {
                     return Ok(self.json_response(
                         request,
                         200,
-                        asr(json!({
+                        with_fixes(json!({
                             "source": source,
                             "translation": translation,
                             "ms": ms(),
@@ -863,7 +942,7 @@ impl App {
             if let Some(e) = &provider_error {
                 v["translateError"] = json!(e);
             }
-            asr(v)
+            with_fixes(v)
         };
         let pair_ready = !accurate && self.ml.pair_downloaded(src, tgt);
         let downloaded = self.ml.translate_downloaded();
@@ -893,7 +972,8 @@ impl App {
             DraftMt::WhisperEnglish => {
                 // No ready translation model: Whisper's own translate task gives English.
                 let mt_start = std::time::Instant::now();
-                let translation = clean_translation(&self.ml.text(&pcm, language, Task::Translate)?);
+                let translation =
+                    clean_translation(&self.ml.text(&pcm, language, Task::Translate)?);
                 let translate_ms = mt_start.elapsed().as_millis() as u64;
                 if !interim {
                     self.record_live_via(asr_via, &source, &translation, ms(), pcm.len());
@@ -932,16 +1012,21 @@ impl App {
             }
         }
         let mt_start = std::time::Instant::now();
+        let hints = pack_entries
+            .as_deref()
+            .and_then(|entries| crate::translate::term_hints_line(&source, entries, tgt));
         let (translation, translate_model, translate_via) = if accurate {
             let model_id = self.ml.translate_id().unwrap_or_default();
-            let t = self
-                .ml
-                .with_translator(|mt| mt.translate(&source, src, tgt, false))?;
+            let t = self.ml.with_translator(|mt| {
+                mt.translate_with_hints(&source, src, tgt, false, hints.as_deref())
+            })?;
             (t, model_id, "llm")
         } else {
-            self.ml.translate_fast_with_via(&source, src, tgt)?
+            self.ml
+                .translate_fast_with_via_hints(&source, src, tgt, hints.as_deref())?
         };
         let translation = clean_translation(&translation);
+        let translation = apply_draft_translation_pack(&translation, pack_entries.as_deref(), tgt);
         let translate_ms = mt_start.elapsed().as_millis() as u64;
         if !interim {
             self.record_live_via(asr_via, &source, &translation, ms(), pcm.len());
@@ -2153,9 +2238,16 @@ impl App {
                 json!({ "error": "body needs theme and/or reskin" }),
             );
         };
-        if !["theme", "reskin", "captionSurface", "srcLang", "tgtLang"]
-            .iter()
-            .any(|k| patch.contains_key(*k))
+        if ![
+            "theme",
+            "reskin",
+            "captionSurface",
+            "srcLang",
+            "tgtLang",
+            "field",
+        ]
+        .iter()
+        .any(|k| patch.contains_key(*k))
         {
             return self.json_response(
                 request,
@@ -2565,8 +2657,66 @@ impl App {
                     prefs.insert(key.to_string(), Value::String(code));
                 }
             }
+            if let Some(Value::String(field)) = saved.get("field") {
+                if crate::packs::is_valid_field(field) {
+                    prefs.insert("field".to_string(), Value::String(field.clone()));
+                }
+            }
         }
         (Value::Object(prefs), true)
+    }
+
+    fn active_field(&self) -> String {
+        let (prefs, _) = self.load_ui_prefs();
+        prefs
+            .get("field")
+            .and_then(Value::as_str)
+            .filter(|f| crate::packs::is_valid_field(f))
+            .unwrap_or("general")
+            .to_string()
+    }
+
+    fn resolve_draft_field(&self, q: &HashMap<String, String>) -> String {
+        q.get("field")
+            .map(String::as_str)
+            .filter(|f| crate::packs::is_valid_field(f))
+            .map(str::to_string)
+            .unwrap_or_else(|| self.active_field())
+    }
+
+    fn post_packs_heard(&self, request: &Request) -> Response {
+        let Some(payload) = parse_body(&request.body) else {
+            return self.json_response(request, 400, json!({ "error": "invalid JSON body" }));
+        };
+        let str_field = |k: &str| {
+            payload
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+        };
+        let (field, term, heard) = (str_field("field"), str_field("term"), str_field("heard"));
+        if field.is_empty() || term.is_empty() || heard.is_empty() {
+            return self.json_response(
+                request,
+                400,
+                json!({ "error": "field, term, and heard are required" }),
+            );
+        }
+        match self.packs.add_heard(field, term, heard) {
+            Ok(owner_terms) => self.json_response(
+                request,
+                200,
+                json!({
+                    "ok": true,
+                    "field": field,
+                    "term": term,
+                    "heard": heard,
+                    "ownerTerms": owner_terms,
+                }),
+            ),
+            Err(reason) => self.json_response(request, 400, json!({ "error": reason })),
+        }
     }
 
     fn save_ui_prefs(&self, patch: &Map<String, Value>) -> Value {
@@ -2594,6 +2744,11 @@ impl App {
                 prefs.insert(key.to_string(), Value::String(code));
             }
         }
+        if let Some(Value::String(field)) = patch.get("field") {
+            if crate::packs::is_valid_field(field) {
+                prefs.insert("field".to_string(), Value::String(field.clone()));
+            }
+        }
         let prefs = Value::Object(prefs);
         write_json(
             &self.ui_prefs_path,
@@ -2601,6 +2756,138 @@ impl App {
         );
         prefs
     }
+}
+
+const LANG_LOCK_GAP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Pure session language lock for `/draft` when spoken language is `"auto"`:
+/// locks the first detected language on a window with speech, and unlocks after >30 s
+/// without speech or when the `session` query value changes. Fixed spoken languages
+/// never lock or re-detect.
+#[derive(Default)]
+struct LangLock {
+    session: Option<String>,
+    locked: Option<String>,
+    last_speech: Option<std::time::Instant>,
+}
+
+impl LangLock {
+    fn effective_lang(
+        &mut self,
+        requested: &str,
+        session: Option<&str>,
+        now: std::time::Instant,
+    ) -> Option<String> {
+        if requested != "auto" {
+            return Some(requested.to_string());
+        }
+        if self.session.as_deref() != session {
+            self.session = session.map(str::to_string);
+            self.locked = None;
+            self.last_speech = None;
+        } else if let Some(last) = self.last_speech {
+            if now.saturating_duration_since(last) > LANG_LOCK_GAP {
+                self.locked = None;
+            }
+        }
+        self.locked.clone()
+    }
+
+    fn observe(
+        &mut self,
+        requested: &str,
+        session: Option<&str>,
+        had_speech: bool,
+        detected: Option<&str>,
+        now: std::time::Instant,
+    ) {
+        if requested != "auto" {
+            return;
+        }
+        if self.session.as_deref() != session {
+            self.session = session.map(str::to_string);
+            self.locked = None;
+            self.last_speech = None;
+        }
+        if had_speech {
+            self.last_speech = Some(now);
+            if self.locked.is_none() {
+                if let Some(lang) = detected.filter(|l| !l.is_empty() && *l != "auto") {
+                    self.locked = Some(lang.to_string());
+                }
+            }
+        } else if let Some(last) = self.last_speech {
+            if now.saturating_duration_since(last) > LANG_LOCK_GAP {
+                self.locked = None;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct SessionContext {
+    session: Option<String>,
+    last_final: String,
+    heard_terms: Vec<String>,
+}
+
+impl SessionContext {
+    fn sync_session(&mut self, session: Option<&str>) {
+        if self.session.as_deref() != session {
+            self.session = session.map(str::to_string);
+            self.last_final.clear();
+            self.heard_terms.clear();
+        }
+    }
+
+    fn record_final(
+        &mut self,
+        session: Option<&str>,
+        source: &str,
+        entries: Option<&[crate::glossary::GlossaryEntry]>,
+    ) {
+        self.sync_session(session);
+        self.last_final = source.to_string();
+        if let Some(entries) = entries {
+            for e in crate::glossary::terms_in_text(source, entries) {
+                if !self
+                    .heard_terms
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(&e.term))
+                {
+                    self.heard_terms.push(e.term.clone());
+                }
+            }
+        }
+    }
+}
+
+fn apply_draft_source_pack(
+    source: &str,
+    entries: Option<&[crate::glossary::GlossaryEntry]>,
+) -> (String, usize) {
+    let Some(entries) = entries else {
+        return (source.to_string(), 0);
+    };
+    let res = crate::glossary::apply_glossary(source, entries, crate::glossary::Mode::Source, "");
+    (res.text, res.marks.len())
+}
+
+fn apply_draft_translation_pack(
+    translation: &str,
+    entries: Option<&[crate::glossary::GlossaryEntry]>,
+    tgt: &str,
+) -> String {
+    let Some(entries) = entries else {
+        return translation.to_string();
+    };
+    crate::glossary::apply_glossary(
+        translation,
+        entries,
+        crate::glossary::Mode::Translation,
+        tgt,
+    )
+    .text
 }
 
 /// A language code for the shared UI prefs: letters, digits, `-`, `_`, 1..=12 chars;
@@ -2770,7 +3057,8 @@ fn squeeze_repeats<T: PartialEq + Clone>(items: &[T], max_len: usize, min_reps: 
         for len in 1..=max_len.min((items.len() - i) / min_reps) {
             let unit = &items[i..i + len];
             let mut n = 1;
-            while i + (n + 1) * len <= items.len() && &items[i + n * len..i + (n + 1) * len] == unit {
+            while i + (n + 1) * len <= items.len() && &items[i + n * len..i + (n + 1) * len] == unit
+            {
                 n += 1;
             }
             if n >= min_reps {
@@ -2819,7 +3107,10 @@ fn clean_translation(text: &str) -> String {
         "<think>",
         "i need to translate",
     ];
-    if META.iter().any(|m| lower.starts_with(m) || (lower.contains(m) && lower.contains("translat"))) {
+    if META
+        .iter()
+        .any(|m| lower.starts_with(m) || (lower.contains(m) && lower.contains("translat")))
+    {
         return String::new();
     }
     collapse_repeats(t)
@@ -3186,7 +3477,10 @@ mod tests {
             collapse_repeats("What is that? What is that? What is that? What is that? How are you"),
             "What is that? What is that? How are you"
         );
-        assert_eq!(collapse_repeats("うっ…うっ…うっ…うっ…うっ…うっ…と言った"), "うっ…うっ…と言った");
+        assert_eq!(
+            collapse_repeats("うっ…うっ…うっ…うっ…うっ…うっ…と言った"),
+            "うっ…うっ…と言った"
+        );
     }
 
     #[test]
@@ -3210,7 +3504,199 @@ mod tests {
             clean_translation("Okay, let's see. The user's message is in Chinese, and they want it translated into English."),
             ""
         );
-        assert_eq!(clean_translation("<think>\nhmm\n</think>\n\nGood morning."), "Good morning.");
-        assert_eq!(clean_translation("The user interface is ready."), "The user interface is ready.");
+        assert_eq!(
+            clean_translation("<think>\nhmm\n</think>\n\nGood morning."),
+            "Good morning."
+        );
+        assert_eq!(
+            clean_translation("The user interface is ready."),
+            "The user interface is ready."
+        );
+    }
+
+    #[test]
+    fn asean_languages_are_accepted_as_targets_and_ui_prefs() {
+        for code in ["th", "pt", "ms", "tl", "my", "km", "lo", "ta", "tet"] {
+            assert!(TARGET_LANGS.contains(&code), "TARGET_LANGS missing {code}");
+            assert_eq!(target_lang(Some(code)), code);
+            assert_eq!(ui_lang(&json!(code), false), Some(code.to_string()));
+            assert_eq!(ui_lang(&json!(code), true), Some(code.to_string()));
+        }
+        assert_eq!(target_lang(Some("fil")), "tl");
+        assert_eq!(target_lang(Some("fil-PH")), "tl");
+        assert_eq!(target_lang(Some("none")), "none");
+        assert_eq!(ui_lang(&json!("auto"), true), Some("auto".to_string()));
+        assert_eq!(ui_lang(&json!("auto"), false), None);
+    }
+
+    #[test]
+    fn packs_routes_and_ui_prefs_field_work_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("app-packs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let app = App::new(dir.clone());
+        let req = |method: &str, target: &str, body: Vec<u8>| Request {
+            method: method.to_string(),
+            target: target.to_string(),
+            headers: vec![("Host".into(), "127.0.0.1:17865".into())],
+            body,
+            body_file: None,
+            peer_loopback: true,
+        };
+
+        // Initially /ui-prefs has no `field` key; GET /packs reports "general".
+        let r = app.handle(&req("GET", "/ui-prefs", vec![]));
+        assert_eq!(r.status, 200);
+        assert!(r.body.as_ref().unwrap()["prefs"].get("field").is_none());
+
+        let r = app.handle(&req("GET", "/packs", vec![]));
+        assert_eq!(r.status, 200);
+        let b = r.body.unwrap();
+        assert_eq!(b["field"], "general");
+        assert_eq!(b["packs"][0]["slug"], "epci-offshore");
+        assert_eq!(b["packs"][0]["ownerTerms"], 0);
+
+        // Unknown field is ignored; registered slug is stored.
+        let r = app.handle(&req(
+            "POST",
+            "/ui-prefs",
+            br#"{"field":"bogus-field"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 200);
+        assert!(r.body.unwrap()["prefs"].get("field").is_none());
+
+        let r = app.handle(&req(
+            "POST",
+            "/ui-prefs",
+            br#"{"field":"epci-offshore"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body.unwrap()["prefs"]["field"], "epci-offshore");
+        let r = app.handle(&req("GET", "/packs", vec![]));
+        assert_eq!(r.body.unwrap()["field"], "epci-offshore");
+
+        // POST /packs/heard adds a heard form and rejects invalid/duplicate ones with 400.
+        let r = app.handle(&req(
+            "POST",
+            "/packs/heard",
+            br#"{"field":"epci-offshore","term":"SIMOPS","heard":"seem ops"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body.unwrap()["ownerTerms"], 1);
+
+        let r = app.handle(&req(
+            "POST",
+            "/packs/heard",
+            br#"{"field":"epci-offshore","term":"PTTEP","heard":"seem ops"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 400);
+
+        let r = app.handle(&req(
+            "POST",
+            "/packs/heard",
+            br#"{"field":"epci-offshore","term":"SIMOPS","heard":"simops"}"#.to_vec(),
+        ));
+        assert_eq!(r.status, 400);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn draft_pack_wiring_resolves_field_fixes_source_and_translates_terms() {
+        let dir = std::env::temp_dir().join(format!("app-draft-pack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let app = App::new(dir.clone());
+
+        // Default field is general; query field overrides ui-prefs; general overrides ui-prefs.
+        let empty_q = HashMap::new();
+        assert_eq!(app.resolve_draft_field(&empty_q), "general");
+        app.save_ui_prefs(&Map::from_iter([("field".into(), json!("epci-offshore"))]));
+        assert_eq!(app.resolve_draft_field(&empty_q), "epci-offshore");
+        let general_q = HashMap::from_iter([("field".into(), "general".into())]);
+        assert_eq!(app.resolve_draft_field(&general_q), "general");
+        let unknown_q = HashMap::from_iter([("field".into(), "nope".into())]);
+        assert_eq!(app.resolve_draft_field(&unknown_q), "epci-offshore");
+
+        // Heard-as fix on source + translation-mode glossary pass.
+        let entries = vec![
+            crate::glossary::GlossaryEntry {
+                term: "SIMOPS".into(),
+                heard: vec!["sim ops".into()],
+                translation: String::new(),
+            },
+            crate::glossary::GlossaryEntry {
+                term: "wellhead".into(),
+                heard: vec!["well head".into()],
+                translation: "id:kepala sumur|th:หัวหลุม".into(),
+            },
+        ];
+        let (fixed, count) =
+            apply_draft_source_pack("Check sim ops at the well head", Some(&entries));
+        assert_eq!(fixed, "Check SIMOPS at the wellhead");
+        assert_eq!(count, 2);
+        assert_eq!(
+            apply_draft_source_pack("No jargon here", Some(&entries)),
+            ("No jargon here".to_string(), 0)
+        );
+        assert_eq!(
+            apply_draft_translation_pack("Periksa SIMOPS di wellhead", Some(&entries), "id"),
+            "Periksa SIMOPS di kepala sumur"
+        );
+        assert_eq!(
+            apply_draft_translation_pack("ตรวจสอบ wellhead", Some(&entries), "th"),
+            "ตรวจสอบ หัวหลุม"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_language_lock_locks_on_speech_and_unlocks_on_gap_or_session_change() {
+        let mut lock = LangLock::default();
+        let t0 = std::time::Instant::now();
+        let s = |secs: u64| t0 + std::time::Duration::from_secs(secs);
+
+        // Silent first window does not lock.
+        assert_eq!(lock.effective_lang("auto", Some("m1"), s(0)), None);
+        lock.observe("auto", Some("m1"), false, Some("en"), s(0));
+        assert_eq!(lock.effective_lang("auto", Some("m1"), s(2)), None);
+
+        // First window with speech locks detected language.
+        lock.observe("auto", Some("m1"), true, Some("id"), s(2));
+        assert_eq!(
+            lock.effective_lang("auto", Some("m1"), s(10)),
+            Some("id".to_string())
+        );
+
+        // Silence within 30 s stays locked; speech refreshes the timer.
+        lock.observe("auto", Some("m1"), false, None, s(25));
+        assert_eq!(
+            lock.effective_lang("auto", Some("m1"), s(32)),
+            Some("id".to_string())
+        );
+        lock.observe("auto", Some("m1"), true, Some("id"), s(32));
+        assert_eq!(
+            lock.effective_lang("auto", Some("m1"), s(60)),
+            Some("id".to_string())
+        );
+
+        // Gap > 30 s without speech unlocks.
+        assert_eq!(lock.effective_lang("auto", Some("m1"), s(63)), None);
+        lock.observe("auto", Some("m1"), true, Some("ms"), s(63));
+        assert_eq!(
+            lock.effective_lang("auto", Some("m1"), s(65)),
+            Some("ms".to_string())
+        );
+
+        // Changed session query value unlocks immediately.
+        assert_eq!(lock.effective_lang("auto", Some("m2"), s(66)), None);
+
+        // Fixed spoken language never locks or re-detects.
+        assert_eq!(
+            lock.effective_lang("th", Some("m2"), s(66)),
+            Some("th".to_string())
+        );
+        lock.observe("th", Some("m2"), true, Some("en"), s(66));
+        assert_eq!(lock.effective_lang("auto", Some("m2"), s(67)), None);
     }
 }

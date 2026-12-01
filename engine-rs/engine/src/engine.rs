@@ -390,8 +390,32 @@ impl Ml {
         task: Task,
         wait: std::time::Duration,
     ) -> Result<Option<String>> {
-        self.with_asr_within(wait, |asr| asr.transcribe(pcm, language, task))
-            .map(|segs| segs.map(|s| joined(&s)))
+        self.text_within_with_lang(pcm, language, task, wait)
+            .map(|r| r.map(|(text, _)| text))
+    }
+
+    pub fn text_within_with_lang(
+        &self,
+        pcm: &[f32],
+        language: Option<&str>,
+        task: Task,
+        wait: std::time::Duration,
+    ) -> Result<Option<(String, Option<String>)>> {
+        self.text_within_with_prompt(pcm, language, task, None, wait)
+    }
+
+    pub fn text_within_with_prompt(
+        &self,
+        pcm: &[f32],
+        language: Option<&str>,
+        task: Task,
+        prompt: Option<&str>,
+        wait: std::time::Duration,
+    ) -> Result<Option<(String, Option<String>)>> {
+        self.with_asr_within(wait, |asr| {
+            asr.transcribe_with_prompt(pcm, language, task, prompt)
+        })
+        .map(|res| res.map(|(segs, lang)| (joined(&segs), lang)))
     }
 
     fn asr_in<R>(
@@ -474,6 +498,16 @@ impl Ml {
         src: &str,
         tgt: &str,
     ) -> Result<(String, String, &'static str)> {
+        self.translate_fast_with_via_hints(text, src, tgt, None)
+    }
+
+    pub fn translate_fast_with_via_hints(
+        &self,
+        text: &str,
+        src: &str,
+        tgt: &str,
+        hints: Option<&str>,
+    ) -> Result<(String, String, &'static str)> {
         if let Some(repo) = pair_repo(src, tgt) {
             if let Ok(cache) = self.downloaded_dir(repo, Kind::PairMt) {
                 let mut guard = lock(&self.pair);
@@ -488,14 +522,16 @@ impl Ml {
             }
         }
         let model_id = self.translate_id().unwrap_or_default();
-        let out = self.with_translator(|mt| mt.translate(text, src, tgt, true))?;
+        let out =
+            self.with_translator(|mt| mt.translate_with_hints(text, src, tgt, true, hints))?;
         Ok((out, model_id, "llm"))
     }
 
     /// Fast (caption) translation: the OPUS-MT model of the pair when it is downloaded,
     /// else the translation LLM.
     pub fn translate_fast(&self, text: &str, src: &str, tgt: &str) -> Result<String> {
-        self.translate_fast_with_via(text, src, tgt).map(|(t, _, _)| t)
+        self.translate_fast_with_via(text, src, tgt)
+            .map(|(t, _, _)| t)
     }
 
     pub fn segments(
