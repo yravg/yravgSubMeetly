@@ -595,4 +595,4 @@ Fitur besar; status per langkah ada di `docs/handoff/pill-meetings.md`, rencana 
 - Installed on the laptop: **1.5.1** (`island/dist/Kasi-Setup-1.5.1.exe`, sha256 840ddeba…7cbf), built in `E:\cargo-target\wpagpu` (D: not mounted).
 - Aa strip has a Refine switch; with six chips it falls back to compact labels ("Auto", "EN") when the pill is narrow. Not seen on screen.
 - `.gitignore` + `test/no-recorded-data.test.mjs`: only demo media is tracked; anything recorded goes to `local/`.
-- EPCI industry packs: run under mattpo; state in `docs/handoff/industry-packs.md`. Nothing committed.
+- EPCI industry packs: run under mattpo; state in `docs/handoff/industry-packs.md`. Pushed to main as c24ddce.

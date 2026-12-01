@@ -22,6 +22,6 @@ Updated 2026-12-01. Run under mattpo (`/mattpo:mattpo-mode`, spec-and-tickets pl
 Known:
 - Build: `npm` shim on PATH is broken (kimi-desktop); use `node esbuild.config.mjs`. Engine build needs `LIBCLANG_PATH=E:/tools/libclang`, `VULKAN_SDK=E:\VulkanSDK`. `build-installer.ps1` under PowerShell 5.1 stops on cargo stderr; run its steps from Bash.
 - D: drive is not mounted; Rust builds used `E:\cargo-target\sm-calendar-island` (E: about 7 GB free).
-- Branch `fix/caption-backlog` holds uncommitted work from an earlier session plus this work. Nothing committed.
+- Committed and pushed to main as c24ddce (2026-12-01).
 
 Next step: ticket 01, collect public EPCI talk clips into `local/test-set/` and record the baseline.
