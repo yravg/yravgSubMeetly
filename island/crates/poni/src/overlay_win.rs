@@ -14,11 +14,13 @@
 use crate::window::MonitorInfo;
 use poni_core::geom::Rect;
 use poni_core::overlay::{self, Mask, OverlaySettings, Sentence, LINE_GAP, PAD_X, PAD_Y, SENTENCE_GAP};
+use std::borrow::Cow;
 use std::sync::Mutex;
-use windows::core::{w, PCWSTR};
+use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Globalization::{ubrk_close, ubrk_next, ubrk_open, UErrorCode, UBRK_LINE};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_RIGHT, DRAW_TEXT_FORMAT, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK,FF_DONTCARE, FW_BOLD, FW_MEDIUM, FW_SEMIBOLD,
     HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, TRANSPARENT, DEFAULT_PITCH, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION,
 };
@@ -175,11 +177,150 @@ unsafe fn dib(hdc: HDC, w: i32, h: i32) -> Option<(HBITMAP, *mut u8)> {
     (!bits.is_null()).then_some((bmp, bits as *mut u8))
 }
 
-/// How tall `text` is at the font's size when wrapped to `width` px.
-fn measure(hdc: HDC, font: &Font, text: &str, width: i32, align: DRAW_TEXT_FORMAT) -> i32 {
+/// True when `text` contains a script written without spaces between words (Thai, Lao, Khmer,
+/// Burmese) so GDI `DT_WORDBREAK` alone cannot wrap it at word boundaries.
+pub(crate) fn needs_script_wrap(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x0E00..=0x0E7F // Thai
+                | 0x0E80..=0x0EFF // Lao
+                | 0x1000..=0x109F // Myanmar
+                | 0xA9E0..=0xA9FF // Myanmar Extended-B
+                | 0xAA60..=0xAA7F // Myanmar Extended-A
+                | 0x1780..=0x17FF // Khmer
+                | 0x19E0..=0x19FF // Khmer Symbols
+        )
+    })
+}
+
+/// Line-break opportunities (sorted UTF-16 code-unit offsets) from Windows' system ICU (`icu.dll`).
+pub(crate) fn icu_line_breaks(units: &[u16]) -> Vec<usize> {
+    if units.is_empty() {
+        return Vec::new();
+    }
+    let mut status = UErrorCode(0);
+    let mut out = Vec::new();
+    unsafe {
+        let bi = ubrk_open(UBRK_LINE, s!(""), units.as_ptr(), units.len() as i32, &mut status);
+        if status.0 <= 0 && !bi.is_null() {
+            loop {
+                let pos = ubrk_next(bi);
+                if pos < 0 {
+                    break;
+                }
+                let p = pos as usize;
+                if p > 0 && p <= units.len() && out.last().copied() != Some(p) {
+                    out.push(p);
+                }
+            }
+            ubrk_close(bi);
+        }
+    }
+    if out.last().copied() != Some(units.len()) {
+        out.push(units.len());
+    }
+    out
+}
+
+/// Wrap UTF-16 `units` into lines no wider than `max_width` using sorted UTF-16 break offsets
+/// `breaks` and a width callback `measure`.
+pub(crate) fn wrap_at_breaks<F>(units: &[u16], breaks: &[usize], max_width: i32, mut measure: F) -> Vec<String>
+where
+    F: FnMut(&[u16]) -> i32,
+{
+    if units.is_empty() {
+        return vec![String::new()];
+    }
+    fn trim_end(s: &[u16]) -> &[u16] {
+        let mut n = s.len();
+        while n > 0 && s[n - 1] == b' ' as u16 {
+            n -= 1;
+        }
+        &s[..n]
+    }
+    let skip_spaces = |mut i: usize| -> usize {
+        while i < units.len() && units[i] == b' ' as u16 {
+            i += 1;
+        }
+        i
+    };
+
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut last_fit: Option<usize> = None;
+
+    for &b in breaks {
+        if b <= start || b > units.len() {
+            continue;
+        }
+        let seg = trim_end(&units[start..b]);
+        if measure(seg) <= max_width {
+            last_fit = Some(b);
+            continue;
+        }
+        if let Some(cut) = last_fit.take() {
+            lines.push(String::from_utf16_lossy(trim_end(&units[start..cut])));
+            start = skip_spaces(cut);
+            if b <= start {
+                continue;
+            }
+            let seg = trim_end(&units[start..b]);
+            if measure(seg) <= max_width {
+                last_fit = Some(b);
+            } else {
+                lines.push(String::from_utf16_lossy(seg));
+                start = skip_spaces(b);
+            }
+        } else {
+            lines.push(String::from_utf16_lossy(seg));
+            start = skip_spaces(b);
+        }
+    }
+    if start < units.len() {
+        lines.push(String::from_utf16_lossy(trim_end(&units[start..])));
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// Insert `\n` at ICU word/line boundaries for scripts without spaces; spaced text passes through.
+fn wrap_for_overlay<'a>(hdc: HDC, font: &Font, text: &'a str, width: i32) -> Cow<'a, str> {
+    if !needs_script_wrap(text) || width <= 0 {
+        return Cow::Borrowed(text);
+    }
     unsafe {
         let old = SelectObject(hdc, HGDIOBJ(font.0 .0));
-        let mut t = wide(text);
+        let mut out = Vec::new();
+        for para in text.split('\n') {
+            let units = wide(para);
+            let breaks = icu_line_breaks(&units);
+            let wrapped = wrap_at_breaks(&units, &breaks, width, |slice| {
+                if slice.is_empty() {
+                    return 0;
+                }
+                let mut sz = SIZE::default();
+                if GetTextExtentPoint32W(hdc, slice, &mut sz).as_bool() {
+                    sz.cx
+                } else {
+                    0
+                }
+            });
+            out.extend(wrapped);
+        }
+        SelectObject(hdc, old);
+        Cow::Owned(out.join("\n"))
+    }
+}
+
+/// How tall `text` is at the font's size when wrapped to `width` px.
+fn measure(hdc: HDC, font: &Font, text: &str, width: i32, align: DRAW_TEXT_FORMAT) -> i32 {
+    let text = wrap_for_overlay(hdc, font, text, width);
+    unsafe {
+        let old = SelectObject(hdc, HGDIOBJ(font.0 .0));
+        let mut t = wide(&text);
         let mut r = RECT { left: 0, top: 0, right: width, bottom: 0 };
         DrawTextW(hdc, &mut t, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | align);
         SelectObject(hdc, old);
@@ -201,6 +342,7 @@ fn text_width(hdc: HDC, font: &Font, text: &str) -> i32 {
 
 /// The coverage of `text` drawn white on black into a `width`×`height` mask.
 fn raster(hdc: HDC, font: &Font, text: &str, width: i32, height: i32, align: DRAW_TEXT_FORMAT) -> Option<Mask> {
+    let text = wrap_for_overlay(hdc, font, text, width);
     unsafe {
         let (bmp, bits) = dib(hdc, width, height)?;
         let old_bmp = SelectObject(hdc, HGDIOBJ(bmp.0));
@@ -208,7 +350,7 @@ fn raster(hdc: HDC, font: &Font, text: &str, width: i32, height: i32, align: DRA
         std::ptr::write_bytes(bits, 0, (width * height * 4) as usize);
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, COLORREF(0x00FF_FFFF));
-        let mut t = wide(text);
+        let mut t = wide(&text);
         let mut r = RECT { left: 0, top: 0, right: width, bottom: height };
         DrawTextW(hdc, &mut t, &mut r, DT_WORDBREAK | DT_NOPREFIX | align);
         let px: Vec<u8> = (0..(width * height) as usize).map(|i| *bits.add(i * 4)).collect();
@@ -397,4 +539,127 @@ pub fn dragged_to(mon: &MonitorInfo) -> Option<(f32, f32)> {
     let screen = Rect::new(0.0, 0.0, (mon.rect.right - mon.rect.left) as f32 / scale, (mon.rect.bottom - mon.rect.top) as f32 / scale);
     let strip = Rect::new((r.left - mon.rect.left) as f32 / scale, (r.top - mon.rect.top) as f32 / scale, (r.right - r.left) as f32 / scale, (r.bottom - r.top) as f32 / scale);
     Some(overlay::spot_of(screen, strip))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_wrap_detects_unspaced_asean_scripts_only() {
+        assert!(needs_script_wrap("สวัสดีครับ"));
+        assert!(needs_script_wrap("ສະບາຍດີ"));
+        assert!(needs_script_wrap("សួស្តី"));
+        assert!(needs_script_wrap("မင်္ဂလာပါ"));
+        assert!(!needs_script_wrap("Hello world 123"));
+        assert!(!needs_script_wrap("Selamat pagi"));
+    }
+
+    #[test]
+    fn wrap_at_breaks_wraps_by_width_at_word_boundaries() {
+        let units = wide("abcdefghij");
+        // Word breaks at 3, 6, 10; each UTF-16 unit is 10 px wide, max width 60 px.
+        let lines = wrap_at_breaks(&units, &[3, 6, 10], 60, |s| s.len() as i32 * 10);
+        assert_eq!(lines, vec!["abcdef", "ghij"]);
+        // A single segment wider than max_width still makes progress without looping.
+        let narrow = wrap_at_breaks(&units, &[3, 6, 10], 20, |s| s.len() as i32 * 10);
+        assert_eq!(narrow, vec!["abc", "def", "ghij"]);
+    }
+
+    #[test]
+    fn icu_returns_word_breaks_inside_a_thai_sentence() {
+        let sentence = "วันนี้อากาศดีมากเรามาประชุมเรื่องโครงการใหม่กันเถอะ";
+        let units = wide(sentence);
+        let breaks = icu_line_breaks(&units);
+        assert!(breaks.len() > 3, "expected multiple ICU word breaks inside Thai sentence, got {breaks:?}");
+        assert_eq!(breaks.last().copied(), Some(units.len()));
+        let wrapped = wrap_at_breaks(&units, &breaks, 150, |s| s.len() as i32 * 10);
+        assert!(wrapped.len() >= 3, "expected long Thai sentence to wrap into multiple lines, got {wrapped:?}");
+        assert_eq!(wrapped.concat(), sentence);
+    }
+
+    #[test]
+    #[ignore = "writes PNGs to .checkpoints/ for visual glyph check (A19)"]
+    fn render_asean_script_glyphs() {
+        use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F};
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1CreateFactory, ID2D1Factory, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1_RENDER_TARGET_USAGE_NONE,
+        };
+        use windows::Win32::Graphics::DirectWrite::{
+            DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        let samples: [(&str, &str); 5] = [
+            ("Thai", "Thai: วันนี้อากาศดีมากเรามาประชุมเรื่องโครงการใหม่กันเถอะ"),
+            ("Khmer", "Khmer: សួស្តី ថ្ងៃនេះយើងមានកិច្ចប្រជុំអំពីគម្រោងថ្មី"),
+            ("Lao", "Lao: ສະບາຍດີ ມື້ນີ້ພວກເຮົາມີກອງປະຊຸມກ່ຽວກັບໂຄງການໃໝ່"),
+            ("Burmese", "Burmese: မင်္ဂလာပါ ဒီနေ့ စီမံကိန်းအသစ်အကြောင်း အစည်းအဝေးရှိပါတယ်"),
+            ("Tamil", "Tamil: வணக்கம் இன்று புதிய திட்டம் பற்றி கூட்டம் உள்ளது"),
+        ];
+
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../.checkpoints");
+        let _ = std::fs::create_dir_all(&dir);
+
+        // 1. Overlay (GDI DrawTextW + ICU line wrapping)
+        unsafe {
+            let screen_dc = GetDC(None);
+            let hdc = CreateCompatibleDC(screen_dc);
+            let font = Font::new(26, false);
+            let w = 680i32;
+            let pad = 20i32;
+            let inner = w - 2 * pad;
+            let mut masks = Vec::new();
+            let mut y = pad;
+            for (_, text) in &samples {
+                let h = measure(hdc, &font, text, inner, DT_LEFT);
+                if let Some(m) = raster(hdc, &font, text, inner, h, DT_LEFT) {
+                    masks.push((overlay::Rgb(245, 245, 245), m, pad as usize, y as usize));
+                }
+                y += h + 14;
+            }
+            let total_h = y + pad;
+            let refs: Vec<(overlay::Rgb, &Mask, usize, usize)> = masks.iter().map(|(c, m, ox, oy)| (*c, m, *ox, *oy)).collect();
+            let buf = overlay::compose_bgra(w as usize, total_h as usize, overlay::Rgb(18, 18, 22), 0.95, 16.0, &refs);
+            crate::services::imaging::save_png(&dir.join("overlay-asean-glyphs.png"), w as u32, total_h as u32, &buf).unwrap();
+
+            // 2. Pill (DirectWrite + Direct2D DC render target, same font stack as gfx.rs)
+            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).unwrap();
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let fmt = dwrite
+                .CreateTextFormat(w!("Segoe UI"), None, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 20.0, w!("en-us"))
+                .unwrap();
+            let pw = 680i32;
+            let ph = 260i32;
+            let (bmp, bits) = dib(hdc, pw, ph).unwrap();
+            let old_bmp = SelectObject(hdc, HGDIOBJ(bmp.0));
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                ..Default::default()
+            };
+            let rt = d2d.CreateDCRenderTarget(&props).unwrap();
+            let rc = RECT { left: 0, top: 0, right: pw, bottom: ph };
+            rt.BindDC(hdc, &rc).unwrap();
+            let brush = rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.95, g: 0.95, b: 0.97, a: 1.0 }, None).unwrap();
+            rt.BeginDraw();
+            rt.Clear(Some(&D2D1_COLOR_F { r: 0.07, g: 0.07, b: 0.09, a: 1.0 }));
+            for (i, (_, text)) in samples.iter().enumerate() {
+                let u16s = wide(text);
+                let top = 16.0 + i as f32 * 46.0;
+                rt.DrawText(&u16s, &fmt, &D2D_RECT_F { left: 20.0, top, right: (pw - 20) as f32, bottom: top + 42.0 }, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, Default::default());
+            }
+            rt.EndDraw(None, None).unwrap();
+            let pixels = std::slice::from_raw_parts(bits, (pw * ph * 4) as usize);
+            crate::services::imaging::save_png(&dir.join("pill-asean-glyphs.png"), pw as u32, ph as u32, pixels).unwrap();
+            SelectObject(hdc, old_bmp);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+            let _ = DeleteDC(hdc);
+            ReleaseDC(None, screen_dc);
+        }
+    }
 }

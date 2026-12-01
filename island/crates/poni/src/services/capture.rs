@@ -45,10 +45,10 @@ impl CaptureService {
     /// Start capturing `source` (`mic`: a capture endpoint id, empty for Windows' default);
     /// `src`/`tgt` are the engine's language codes (`auto` detects).
     #[allow(clippy::too_many_arguments)]
-    pub fn start(sink: EventSink, port: u16, src: String, tgt: String, log: SessionLog, source: Source, mic: String, latency: Latency, refine: bool, refine_ms: u32) -> std::io::Result<Self> {
+    pub fn start(sink: EventSink, port: u16, src: String, tgt: String, field: String, log: SessionLog, source: Source, mic: String, latency: Latency, refine: bool, refine_ms: u32) -> std::io::Result<Self> {
         // The mic first: with Both it sets the pace of the mix.
         let flows: Vec<Flow> = [source.room().then_some(Flow::Mic(mic)), source.pc().then_some(Flow::Pc)].into_iter().flatten().collect();
-        Self::spawn_with_refine(sink, port, src, tgt, log, latency, refine, refine_ms, move |c| capture_loop(c, flows))
+        Self::spawn_with_field(sink, port, src, tgt, field, log, latency, refine, refine_ms, move |c| capture_loop(c, flows))
     }
 }
 
@@ -347,7 +347,7 @@ mod tests {
         let (tx, rx) = channel();
         let sink = EventSink::new(tx, crate::events::SendHwnd::new(windows::Win32::Foundation::HWND::default()));
         let log = SessionLog::default();
-        let svc = CaptureService::start(sink, port, "auto".into(), "en".into(), log.clone(), source, std::env::var("PONI_TEST_MIC").unwrap_or_default(), Latency::default(), true, poni_core::capture::REFINE_MS_DEFAULT).unwrap();
+        let svc = CaptureService::start(sink, port, "auto".into(), "en".into(), "general".into(), log.clone(), source, std::env::var("PONI_TEST_MIC").unwrap_or_default(), Latency::default(), true, poni_core::capture::REFINE_MS_DEFAULT).unwrap();
         let t0 = std::time::Instant::now();
         let (mut heard, mut states, mut peak) = (0, Vec::new(), 0f32);
         while t0.elapsed() < Duration::from_secs(40) {

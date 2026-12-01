@@ -12,7 +12,7 @@ pub const WINDOW_S: usize = 4;
 pub const SILENCE_RMS: f32 = 0.003;
 
 /// Languages the pickers offer, as (engine code, name). Spoken language also offers `auto`.
-pub const LANGS: [(&str, &str); 12] = [
+pub const LANGS: [(&str, &str); 19] = [
     ("en", "English"),
     ("id", "Indonesian"),
     ("zh", "Chinese"),
@@ -25,24 +25,42 @@ pub const LANGS: [(&str, &str); 12] = [
     ("ru", "Russian"),
     ("ar", "Arabic"),
     ("vi", "Vietnamese"),
+    ("ms", "Malay"),
+    ("tl", "Filipino"),
+    ("my", "Burmese"),
+    ("km", "Khmer"),
+    ("lo", "Lao"),
+    ("ta", "Tamil"),
+    ("pt", "Portuguese"),
 ];
+
+/// Languages offered only under "Translate into" (no speech model knows them).
+pub const TARGET_ONLY_LANGS: [(&str, &str); 1] = [("tet", "Tetum")];
+
+/// All languages offered under "Translate into" (`LANGS` plus [`TARGET_ONLY_LANGS`]).
+pub fn target_langs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    LANGS.iter().chain(TARGET_ONLY_LANGS.iter()).copied()
+}
 
 /// The name of a language code (`auto` = "Auto-detect"; unknown codes show as is).
 pub fn lang_name(code: &str) -> String {
     if code == "auto" {
         return "Auto-detect".into();
     }
-    LANGS.iter().find(|(c, _)| *c == code).map_or_else(|| code.to_string(), |(_, n)| n.to_string())
+    target_langs().find(|(c, _)| *c == code).map_or_else(|| code.to_string(), |(_, n)| n.to_string())
 }
 
-/// The code `step` places after `code` in `LANGS` (wraps, either way); `with_auto` puts `auto`
-/// first in the cycle. A code not in the list counts as the position before the first.
+/// The code `step` places after `code` (wraps, either way): `with_auto` cycles `auto` + `LANGS`
+/// (spoken languages); without `with_auto` cycles [`target_langs`] (Translate into). A code not in
+/// the list counts as the position before the first.
 pub fn step_lang(code: &str, step: i32, with_auto: bool) -> &'static str {
     let mut all: Vec<&'static str> = Vec::new();
     if with_auto {
         all.push("auto");
+        all.extend(LANGS.iter().map(|(c, _)| *c));
+    } else {
+        all.extend(target_langs().map(|(c, _)| c));
     }
-    all.extend(LANGS.iter().map(|(c, _)| *c));
     let at = all.iter().position(|c| *c == code).map_or(-1, |i| i as i32);
     all[(at + step).rem_euclid(all.len() as i32) as usize]
 }
@@ -473,6 +491,62 @@ pub fn interim_draft_path(src: &str) -> String {
 /// still ongoing (using fast OPUS-MT when downloaded) and is refined once the phrase finishes.
 pub fn interim_translate_draft_path(src: &str, tgt: &str) -> String {
     format!("/draft?src={src}&tgt={tgt}&interim=1")
+}
+
+/// Extra per-window context sent on `POST /draft` (A04/A07). Empty fields are omitted so an
+/// older engine that ignores unknown params keeps working unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DraftCtx<'a> {
+    pub field: &'a str,
+    pub session: &'a str,
+    pub prev: &'a str,
+}
+
+/// Maximum character count of `prev` sent to `/draft`.
+pub const DRAFT_PREV_MAX_CHARS: usize = 300;
+
+/// Trim `s` and keep at most `max_chars` characters (the tail when longer, so the most recent
+/// words stay in the speech prompt).
+pub fn clamp_prev(s: &str, max_chars: usize) -> &str {
+    let s = s.trim();
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s;
+    }
+    let skip = count - max_chars;
+    match s.char_indices().nth(skip) {
+        Some((idx, _)) => &s[idx..],
+        None => "",
+    }
+}
+
+/// Build a `/draft` path with optional `interim=1`, `field`, `session`, and URL-encoded `prev`.
+pub fn draft_path_with(src: &str, tgt: &str, interim: bool, translate_interim: bool, ctx: &DraftCtx<'_>) -> String {
+    let mut path = if interim {
+        if translate_interim && tgt != NO_TRANSLATION {
+            interim_translate_draft_path(src, tgt)
+        } else {
+            interim_draft_path(src)
+        }
+    } else {
+        draft_path(src, tgt)
+    };
+    let field = ctx.field.trim();
+    if !field.is_empty() {
+        path.push_str("&field=");
+        path.push_str(&crate::urlenc::encode(field));
+    }
+    let session = ctx.session.trim();
+    if !session.is_empty() {
+        path.push_str("&session=");
+        path.push_str(&crate::urlenc::encode(session));
+    }
+    let prev = clamp_prev(ctx.prev, DRAFT_PREV_MAX_CHARS);
+    if !prev.is_empty() {
+        path.push_str("&prev=");
+        path.push_str(&crate::urlenc::encode(prev));
+    }
+    path
 }
 
 /// What the capture says while the speech model is not on disk. The engine never downloads by
@@ -1021,15 +1095,25 @@ mod tests {
     fn languages_cycle_and_have_names() {
         assert_eq!(step_lang("auto", 1, true), "en");
         assert_eq!(step_lang("en", 1, true), "id");
-        assert_eq!(step_lang("vi", 1, true), "auto");
-        assert_eq!(step_lang("vi", 1, false), "en");
+        assert_eq!(step_lang("pt", 1, true), "auto");
+        assert_eq!(step_lang("pt", 1, false), "tet");
+        assert_eq!(step_lang("tet", 1, false), "en");
         assert_eq!(step_lang("xx", 1, false), "en");
-        assert_eq!(step_lang("auto", -1, true), "vi");
-        assert_eq!(step_lang("en", -1, false), "vi");
+        assert_eq!(step_lang("auto", -1, true), "pt");
+        assert_eq!(step_lang("en", -1, false), "tet");
         assert_eq!(step_lang("en", -1, true), "auto");
         assert_eq!(lang_name("ja"), "Japanese");
+        assert_eq!(lang_name("ms"), "Malay");
+        assert_eq!(lang_name("tl"), "Filipino");
+        assert_eq!(lang_name("my"), "Burmese");
+        assert_eq!(lang_name("km"), "Khmer");
+        assert_eq!(lang_name("lo"), "Lao");
+        assert_eq!(lang_name("ta"), "Tamil");
+        assert_eq!(lang_name("pt"), "Portuguese");
+        assert_eq!(lang_name("tet"), "Tetum");
         assert_eq!(lang_name("auto"), "Auto-detect");
         assert_eq!(lang_name("xx"), "xx");
+        assert!(!LANGS.iter().any(|(c, _)| *c == "tet"), "tet is translate-into only");
     }
 
     #[test]
@@ -1158,5 +1242,20 @@ mod tests {
         assert_eq!(caption_target(false, "en"), NO_TRANSLATION);
         assert!(!needs_translation_model("auto", NO_TRANSLATION));
         assert!(translation_hint(Some(TranslateState::Missing), "auto", NO_TRANSLATION).is_none());
+    }
+
+    #[test]
+    fn draft_path_with_adds_field_session_and_clamped_encoded_prev() {
+        let ctx = DraftCtx { field: "epci-offshore", session: "cap-1", prev: "check SIMOPS & J-tube" };
+        let p = draft_path_with("en", "id", false, false, &ctx);
+        assert_eq!(p, "/draft?src=en&tgt=id&field=epci-offshore&session=cap-1&prev=check%20SIMOPS%20%26%20J-tube");
+        let interim = draft_path_with("auto", "id", true, false, &ctx);
+        assert!(interim.starts_with("/draft?src=auto&tgt=none&interim=1&field=epci-offshore&session=cap-1&prev="));
+        let empty = draft_path_with("en", "id", false, false, &DraftCtx::default());
+        assert_eq!(empty, "/draft?src=en&tgt=id");
+        let long = "a".repeat(350);
+        assert_eq!(clamp_prev(&long, DRAFT_PREV_MAX_CHARS).chars().count(), DRAFT_PREV_MAX_CHARS);
+        let thai = "ก".repeat(320);
+        assert_eq!(clamp_prev(&thai, DRAFT_PREV_MAX_CHARS).chars().count(), DRAFT_PREV_MAX_CHARS);
     }
 }

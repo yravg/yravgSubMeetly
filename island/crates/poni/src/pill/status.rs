@@ -84,7 +84,7 @@ pub fn geom(st: &AppState) -> Option<Geom> {
 /// A first guess before anything was measured, on the wide side (a
 /// stretched bar looks better than a squeezed one for its first frame).
 fn estimate(st: &AppState) -> f32 {
-    let chars = |s: &str| s.chars().count() as f32 * 7.6;
+    let chars = super::estimate_text_width;
     let text = chars(&fmt_date_short(&st.local)) + DATE_GAP + chars(&fmt_clock(&st.local, st.settings.use_24h));
     let right = if st.power.has_battery { PCT_GAP + chars("100%") + BATT_GAP + BATT_W + BATT_END } else { end_inset(H) };
     even(left_w(st, H) + text + 2.0 * CHIP_PAD + right)

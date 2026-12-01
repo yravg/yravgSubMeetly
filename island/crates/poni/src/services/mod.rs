@@ -203,11 +203,11 @@ impl Services {
     /// Start capturing `source` (the PC's audio, the microphone `mic`, or both) for captions, or
     /// say why not. Restarts a running one.
     #[allow(clippy::too_many_arguments)]
-    pub fn capture_start(&mut self, sink: &EventSink, port: u16, src: &str, tgt: &str, source: poni_core::capture::Source, mic: &str, latency: poni_core::utterance::Latency, refine: bool, refine_ms: u32) -> Result<(), String> {
+    pub fn capture_start(&mut self, sink: &EventSink, port: u16, src: &str, tgt: &str, field: &str, source: poni_core::capture::Source, mic: &str, latency: poni_core::utterance::Latency, refine: bool, refine_ms: u32) -> Result<(), String> {
         self.capture = None; // the old one stops first: one device reader at a time
         self.livecap = None;
         self.session.lock().unwrap_or_else(|e| e.into_inner()).begin();
-        self.capture = Some(capture::CaptureService::start(sink.clone(), port, src.into(), tgt.into(), self.session.clone(), source, mic.into(), latency, refine, refine_ms).map_err(|e| format!("Captions could not start ({e})."))?);
+        self.capture = Some(capture::CaptureService::start(sink.clone(), port, src.into(), tgt.into(), field.into(), self.session.clone(), source, mic.into(), latency, refine, refine_ms).map_err(|e| format!("Captions could not start ({e})."))?);
         Ok(())
     }
 
@@ -234,6 +234,11 @@ impl Services {
     /// Updates live Refine toggle and update speed (ms) for running captions without restarting.
     pub fn capture_refine(&self, on: bool, interval_ms: u32) -> bool {
         self.capture.as_ref().inspect(|c| c.set_refine(on, interval_ms)).is_some()
+    }
+
+    /// Updates the meeting field slug for running captions from the next window, without restarting.
+    pub fn capture_field(&self, field: &str) -> bool {
+        self.capture.as_ref().inspect(|c| c.set_field(field.into())).is_some()
     }
 
     /// The microphone's level while captions hear the room (0 otherwise).

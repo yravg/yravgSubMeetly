@@ -636,6 +636,7 @@ pub enum Key {
     OverlayHome,
     SpokenLang,
     TargetLang,
+    MeetingField,
     LyricsTranslate,
     /// The choice of a model (steps through the engine's catalog).
     ModelPick(poni_core::models::Kind),
@@ -1017,6 +1018,12 @@ pub fn blocks(section: Section, st: &AppState) -> Vec<Block> {
                 vec![
                     item(Key::SpokenLang, "Spoken language", Some("What the sound is in; Auto-detect works it out"), Ctl::Stepper(capture::lang_name(&s.source_lang))),
                     item(Key::TargetLang, "Translate into", Some("Captions and synced lyrics are translated into this"), Ctl::Stepper(capture::lang_name(&s.target_lang))),
+                    item(
+                        Key::MeetingField,
+                        "Meeting field",
+                        Some("Industry vocabulary for live captions; applies from the next window"),
+                        Ctl::Stepper(poni_core::helper::meeting_field_label(&s.meeting_field, &st.helper.snap.packs)),
+                    ),
                 ],
             ),
             Block::Group(Some("Lyrics"), vec![switch(Key::LyricsTranslate, "Translate synced lyrics", Some("A second row under the sung line; needs a translation model"), s.lyrics_translate)]),
@@ -1393,6 +1400,7 @@ pub fn apply(st: &mut AppState, key: Key, act: Act) {
         Key::OverlayHome => s.overlay.spot = None,
         Key::SpokenLang => s.source_lang = capture::step_lang(&s.source_lang, step, true).into(),
         Key::TargetLang => s.target_lang = capture::step_lang(&s.target_lang, step, false).into(),
+        Key::MeetingField => s.meeting_field = poni_core::helper::step_meeting_field(&s.meeting_field, step, &st.helper.snap.packs),
         Key::LyricsTranslate => s.lyrics_translate = !s.lyrics_translate,
         Key::ModelPick(k) => {
             // A model not on disk waits for its Download button; one that is switches at once.
@@ -2920,13 +2928,22 @@ mod tests {
         // Spoken language starts on Auto-detect and also offers it; the target never does.
         assert_eq!((value(&st, Key::SpokenLang).as_str(), value(&st, Key::TargetLang).as_str()), ("Auto-detect", "English"));
         apply(&mut st, Key::SpokenLang, Act::Step(-1));
-        assert_eq!((st.settings.source_lang.as_str(), value(&st, Key::SpokenLang).as_str()), ("vi", "Vietnamese"));
+        assert_eq!((st.settings.source_lang.as_str(), value(&st, Key::SpokenLang).as_str()), ("pt", "Portuguese"));
         apply(&mut st, Key::SpokenLang, Act::Step(1));
         assert_eq!(st.settings.source_lang, "auto");
         apply(&mut st, Key::TargetLang, Act::Step(-1));
-        assert_eq!(st.settings.target_lang, "vi");
+        assert_eq!(st.settings.target_lang, "tet");
         apply(&mut st, Key::TargetLang, Act::Step(1));
         assert_eq!(st.settings.target_lang, "en");
+        // Meeting field lists General plus the engine's packs, and falls back to General + saved offline.
+        assert_eq!(value(&st, Key::MeetingField), "General");
+        st.helper.snap.packs = vec![poni_core::helper::PackInfo { slug: "epci-offshore".into(), name: "EPCI offshore oil and gas".into() }];
+        apply(&mut st, Key::MeetingField, Act::Step(1));
+        assert_eq!((st.settings.meeting_field.as_str(), value(&st, Key::MeetingField).as_str()), ("epci-offshore", "EPCI offshore oil and gas"));
+        st.helper.snap.packs.clear();
+        assert_eq!(value(&st, Key::MeetingField), "epci-offshore");
+        apply(&mut st, Key::MeetingField, Act::Step(1));
+        assert_eq!((st.settings.meeting_field.as_str(), value(&st, Key::MeetingField).as_str()), ("general", "General"));
         // Captions start and stop through the app, which remembers the choice.
         st.cmds.clear();
         apply(&mut st, Key::Captions, Act::Toggle);
