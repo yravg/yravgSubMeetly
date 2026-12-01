@@ -303,6 +303,50 @@ fn answer_in(src: &str, tgt: &str) -> String {
 
 /// (system, user, max_tokens) for `/translate`.
 pub fn translate_prompt(text: &str, src: &str, tgt: &str, fast: bool) -> (String, String, usize) {
+    translate_prompt_with_hints(text, src, tgt, fast, None)
+}
+
+/// Build the single-line glossary hint appended to the local LLM system prompt when pack terms
+/// appear in the fixed source caption.
+pub fn term_hints_line(
+    text: &str,
+    entries: &[crate::glossary::GlossaryEntry],
+    tgt: &str,
+) -> Option<String> {
+    let found = crate::glossary::terms_in_text(text, entries);
+    if found.is_empty() {
+        return None;
+    }
+    let mut keep = Vec::new();
+    let mut translate = Vec::new();
+    for entry in found {
+        if let Some(tr) = crate::glossary::translation_for(&entry.translation, tgt) {
+            translate.push((entry.term.as_str(), tr));
+        } else {
+            keep.push(entry.term.as_str());
+        }
+    }
+    let mut parts = Vec::new();
+    if !keep.is_empty() {
+        parts.push(format!(
+            "Keep these terms exactly as written: {}.",
+            keep.join(", ")
+        ));
+    }
+    for (term, tr) in translate {
+        parts.push(format!("Translate {term} as {tr}."));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// (system, user, max_tokens) for `/translate` with optional glossary term hints.
+pub fn translate_prompt_with_hints(
+    text: &str,
+    src: &str,
+    tgt: &str,
+    fast: bool,
+    hints: Option<&str>,
+) -> (String, String, usize) {
     let answer = answer_in(src, tgt);
     let mut system = if fast {
         format!(
@@ -322,6 +366,10 @@ pub fn translate_prompt(text: &str, src: &str, tgt: &str, fast: bool) -> (String
     if let Some(note) = register_note(tgt) {
         system.push(' ');
         system.push_str(note);
+    }
+    if let Some(h) = hints.map(str::trim).filter(|s| !s.is_empty()) {
+        system.push(' ');
+        system.push_str(h);
     }
     if fast {
         (system, text.trim().to_string(), fast_token_cap(text, tgt))
@@ -618,7 +666,18 @@ impl Translator {
     }
 
     pub fn translate(&mut self, text: &str, src: &str, tgt: &str, fast: bool) -> Result<String> {
-        let (system, user, max_tokens) = translate_prompt(text, src, tgt, fast);
+        self.translate_with_hints(text, src, tgt, fast, None)
+    }
+
+    pub fn translate_with_hints(
+        &mut self,
+        text: &str,
+        src: &str,
+        tgt: &str,
+        fast: bool,
+        hints: Option<&str>,
+    ) -> Result<String> {
+        let (system, user, max_tokens) = translate_prompt_with_hints(text, src, tgt, fast, hints);
         translate_with_script_retry(&system, &user, tgt, max_tokens, |sys, usr, max| {
             self.generate(sys, usr, max)
         })
@@ -869,5 +928,55 @@ mod tests {
         .unwrap();
         assert_eq!(out, "Mingalaba");
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn term_hints_line_formats_keep_and_translate_instructions() {
+        use crate::glossary::GlossaryEntry;
+        let entries = vec![
+            GlossaryEntry {
+                term: "SIMOPS".into(),
+                heard: vec!["sim ops".into()],
+                translation: String::new(),
+            },
+            GlossaryEntry {
+                term: "PTTEP".into(),
+                heard: vec![],
+                translation: String::new(),
+            },
+            GlossaryEntry {
+                term: "wellhead".into(),
+                heard: vec![],
+                translation: "id:kepala sumur|th:หัวหลุม".into(),
+            },
+            GlossaryEntry {
+                term: "RFSU".into(),
+                heard: vec![],
+                translation: String::new(),
+            },
+        ];
+        // No matching terms -> None.
+        assert_eq!(term_hints_line("Good morning everyone.", &entries, "id"), None);
+
+        // Keep-only + target-language translation form.
+        let hint = term_hints_line("PTTEP approved SIMOPS at the wellhead.", &entries, "id")
+            .unwrap();
+        assert_eq!(
+            hint,
+            "Keep these terms exactly as written: SIMOPS, PTTEP. Translate wellhead as kepala sumur."
+        );
+
+        // Target without a per-language form falls back to keep-as-written.
+        let hint_vi = term_hints_line("Check the wellhead for SIMOPS.", &entries, "vi").unwrap();
+        assert_eq!(
+            hint_vi,
+            "Keep these terms exactly as written: SIMOPS, wellhead."
+        );
+
+        // Attached to translate_prompt_with_hints without newlines or double spaces.
+        let (system, _, _) =
+            translate_prompt_with_hints("Check wellhead", "en", "th", true, Some(&hint));
+        assert!(system.ends_with(&hint), "{system}");
+        assert!(!system.contains('\n') && !system.contains("  "), "{system}");
     }
 }

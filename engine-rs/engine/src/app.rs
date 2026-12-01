@@ -840,6 +840,15 @@ impl App {
                 asr(json!({ "source": "", "translation": "", "ms": ms(), "asr_ms": asr_ms })),
             ));
         }
+        let field = self.resolve_draft_field(q);
+        let pack_entries = self.packs.entries(&field);
+        let (source, fixes) = apply_draft_source_pack(&source, pack_entries.as_deref());
+        let with_fixes = |mut v: Value| -> Value {
+            if fixes > 0 {
+                v["fixes"] = json!(fixes);
+            }
+            asr(v)
+        };
         // The person's translation provider, when one is on: its answer is the caption's translation.
         // On any failure the local model below answers and `translateError` says why.
         let mut provider_error: Option<String> = None;
@@ -853,7 +862,7 @@ impl App {
                     return Ok(self.json_response(
                         request,
                         200,
-                        asr(json!({
+                        with_fixes(json!({
                             "source": source,
                             "translation": translation,
                             "ms": ms(),
@@ -872,7 +881,7 @@ impl App {
             if let Some(e) = &provider_error {
                 v["translateError"] = json!(e);
             }
-            asr(v)
+            with_fixes(v)
         };
         let pair_ready = !accurate && self.ml.pair_downloaded(src, tgt);
         let downloaded = self.ml.translate_downloaded();
@@ -941,16 +950,23 @@ impl App {
             }
         }
         let mt_start = std::time::Instant::now();
+        let hints = pack_entries
+            .as_deref()
+            .and_then(|entries| crate::translate::term_hints_line(&source, entries, tgt));
         let (translation, translate_model, translate_via) = if accurate {
             let model_id = self.ml.translate_id().unwrap_or_default();
             let t = self
                 .ml
-                .with_translator(|mt| mt.translate(&source, src, tgt, false))?;
+                .with_translator(|mt| {
+                    mt.translate_with_hints(&source, src, tgt, false, hints.as_deref())
+                })?;
             (t, model_id, "llm")
         } else {
-            self.ml.translate_fast_with_via(&source, src, tgt)?
+            self.ml
+                .translate_fast_with_via_hints(&source, src, tgt, hints.as_deref())?
         };
         let translation = clean_translation(&translation);
+        let translation = apply_draft_translation_pack(&translation, pack_entries.as_deref(), tgt);
         let translate_ms = mt_start.elapsed().as_millis() as u64;
         if !interim {
             self.record_live_via(asr_via, &source, &translation, ms(), pcm.len());
@@ -2593,6 +2609,14 @@ impl App {
             .to_string()
     }
 
+    fn resolve_draft_field(&self, q: &HashMap<String, String>) -> String {
+        q.get("field")
+            .map(String::as_str)
+            .filter(|f| crate::packs::is_valid_field(f))
+            .map(str::to_string)
+            .unwrap_or_else(|| self.active_field())
+    }
+
     fn post_packs_heard(&self, request: &Request) -> Response {
         let Some(payload) = parse_body(&request.body) else {
             return self.json_response(request, 400, json!({ "error": "invalid JSON body" }));
@@ -2665,6 +2689,29 @@ impl App {
         );
         prefs
     }
+}
+
+fn apply_draft_source_pack(
+    source: &str,
+    entries: Option<&[crate::glossary::GlossaryEntry]>,
+) -> (String, usize) {
+    let Some(entries) = entries else {
+        return (source.to_string(), 0);
+    };
+    let res = crate::glossary::apply_glossary(source, entries, crate::glossary::Mode::Source, "");
+    (res.text, res.marks.len())
+}
+
+fn apply_draft_translation_pack(
+    translation: &str,
+    entries: Option<&[crate::glossary::GlossaryEntry]>,
+    tgt: &str,
+) -> String {
+    let Some(entries) = entries else {
+        return translation.to_string();
+    };
+    crate::glossary::apply_glossary(translation, entries, crate::glossary::Mode::Translation, tgt)
+        .text
 }
 
 /// A language code for the shared UI prefs: letters, digits, `-`, `_`, 1..=12 chars;
@@ -3362,6 +3409,55 @@ mod tests {
         ));
         assert_eq!(r.status, 400);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn draft_pack_wiring_resolves_field_fixes_source_and_translates_terms() {
+        let dir = std::env::temp_dir().join(format!("app-draft-pack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let app = App::new(dir.clone());
+
+        // Default field is general; query field overrides ui-prefs; general overrides ui-prefs.
+        let empty_q = HashMap::new();
+        assert_eq!(app.resolve_draft_field(&empty_q), "general");
+        app.save_ui_prefs(&Map::from_iter([("field".into(), json!("epci-offshore"))]));
+        assert_eq!(app.resolve_draft_field(&empty_q), "epci-offshore");
+        let general_q = HashMap::from_iter([("field".into(), "general".into())]);
+        assert_eq!(app.resolve_draft_field(&general_q), "general");
+        let unknown_q = HashMap::from_iter([("field".into(), "nope".into())]);
+        assert_eq!(app.resolve_draft_field(&unknown_q), "epci-offshore");
+
+        // Heard-as fix on source + translation-mode glossary pass.
+        let entries = vec![
+            crate::glossary::GlossaryEntry {
+                term: "SIMOPS".into(),
+                heard: vec!["sim ops".into()],
+                translation: String::new(),
+            },
+            crate::glossary::GlossaryEntry {
+                term: "wellhead".into(),
+                heard: vec!["well head".into()],
+                translation: "id:kepala sumur|th:หัวหลุม".into(),
+            },
+        ];
+        let (fixed, count) =
+            apply_draft_source_pack("Check sim ops at the well head", Some(&entries));
+        assert_eq!(fixed, "Check SIMOPS at the wellhead");
+        assert_eq!(count, 2);
+        assert_eq!(
+            apply_draft_source_pack("No jargon here", Some(&entries)),
+            ("No jargon here".to_string(), 0)
+        );
+        assert_eq!(
+            apply_draft_translation_pack("Periksa SIMOPS di wellhead", Some(&entries), "id"),
+            "Periksa SIMOPS di kepala sumur"
+        );
+        assert_eq!(
+            apply_draft_translation_pack("ตรวจสอบ wellhead", Some(&entries), "th"),
+            "ตรวจสอบ หัวหลุม"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
