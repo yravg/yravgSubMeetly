@@ -41,7 +41,11 @@ added to the owner's own pack, so the next meeting is better.
   inside the speech model's prompt budget (about 224 tokens).
 - A caption that only repeats the prompt is dropped (same rule family as the made-up-line filter).
 - With Spoken language "Auto", the language is detected on the first speech of a session and kept.
-- The heard-as fix runs once, in shared code, before translation and storage.
+- The heard-as fix runs once, in the engine's draft path, before translation and storage; every client
+  (pill, app window, extension) gets it. (Changed 2026-12-02 from poni-core.)
+- The session language lock also lives in the engine; `/draft` returns the `language` it used.
+- 31 built-in packs (EPCI plus 30 fields, owner 2026-12-02). A translation cell may hold
+  per-language forms `id:...|th:...`; plain = any target; empty = keep as written.
 - Fine-tuning the speech model is out of this spec (ADR 0001).
 
 ## Testing decisions
@@ -57,7 +61,6 @@ added to the owner's own pack, so the next meeting is better.
 
 - Fine-tuning or LoRA training of the speech model.
 - Cloud speech services' own keyterm features (the cloud path keeps working as it is).
-- Packs for other fields until EPCI is measured.
 - Speaker diarization.
 
 ## Further notes

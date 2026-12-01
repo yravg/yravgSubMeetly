@@ -84,3 +84,53 @@ Order: S0, S6, S1, S2, S3, S4, S5. S7 is a separate decision.
 
 Spec, model and decision: `docs/specs/industry-packs.md`, `docs/specs/industry-packs.model.md`,
 `docs/adr/0001-bias-speech-with-prompts-not-fine-tuning.md`. Local tickets: `.scratch/industry-packs/issues/`.
+
+## Scope change (owner, 2026-12-02): 30 more fields
+
+The owner asked for packs for 30 more industries now, before EPCI is measured, together with ASEAN
+language work (`docs/roadmap/asean-languages.md`). Each pack follows the EPCI rules and adds the ASEAN
+countries' own regulators, state firms, programmes and standards for that field. Slugs and names
+(proposal; the owner may rename or swap fields):
+
+| Slug | Field |
+| --- | --- |
+| lng-gas | LNG and gas processing |
+| refining-petrochem | Refining and petrochemicals |
+| mining | Mining and minerals processing |
+| power-grid | Power generation, transmission and distribution |
+| renewables | Renewable energy and storage |
+| construction | Building and civil construction |
+| maritime-ports | Shipping, shipbuilding and ports |
+| logistics | Logistics, freight and supply chain |
+| aviation | Aviation, airlines and airports |
+| rail-transit | Rail and urban transit |
+| automotive-ev | Automotive and EV manufacturing |
+| semiconductors | Semiconductors and electronics manufacturing |
+| manufacturing | Factory operations, lean and automation |
+| plantation-agri | Palm oil, plantations and agriculture |
+| food-beverage | Food and beverage processing |
+| textiles-garments | Textiles, garments and footwear |
+| pharma | Pharmaceuticals and life sciences |
+| healthcare | Hospitals and clinical care |
+| banking | Banking and Islamic finance |
+| insurance | Insurance and takaful |
+| fintech-payments | Fintech and digital payments |
+| telecom | Telecommunications |
+| software-it | Software, cloud and IT services |
+| cybersecurity | Cybersecurity |
+| legal-compliance | Legal, contracts and compliance |
+| public-procurement | Government and public procurement |
+| education | Education and training |
+| real-estate | Real estate and property development |
+| retail-ecommerce | Retail and e-commerce |
+| tourism-hospitality | Tourism and hospitality |
+
+Next candidates, not built: ESG and sustainability, accounting and audit, media and broadcasting,
+fisheries and aquaculture, water utilities, chemicals, HR and workforce.
+
+Pack format stays `term,heard_as,translation`. The translation cell may now hold per-language forms,
+`id:<text>|th:<text>`; a plain value still means "any target language" and an empty one means
+"keep the term as written". Every pack is checked by `test/industry-packs.test.mjs`.
+
+Placement change: the heard-as fix and the language lock run in the engine (shared by the pill,
+the app window and the extension), not in poni-core as S3 first said.

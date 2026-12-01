@@ -7,7 +7,7 @@ Spec: `docs/specs/industry-packs.md`.
 - **Pack**: identified by a slug (`epci-offshore`). Kind: built-in (ships with the engine, read only)
   or owner (one per field, editable, stored with the owner's data).
 - **Entry**: identified by its term, case-insensitive, inside one pack. Fields: term, heard-as
-  spellings, optional translation.
+  spellings, optional translation (plain, or per language `id:...|th:...`).
 - **Meeting field**: the owner's choice of one built-in pack (or General = none). One per computer,
   shared by the island and the app.
 - **Speech prompt**: built per window from the field's pack, the owner's pack for that field, the
@@ -34,5 +34,6 @@ Meeting field: `General` ⇄ any pack. A change applies from the next window; ca
 - A heard-as spelling is never a plain English word whose fix would change meaning
   (for example "mega", "hand over"). Plural forms are not mapped to singular.
 - The speech prompt never exceeds the model's prompt budget.
-- Pack files contain no recorded speech, transcripts or personal names.
+- A heard-as spelling differs from its term by more than letter case (case is already fixed by the term).
+- Pack files contain no recorded speech, transcripts or personal names. Public organisations are allowed.
 - Nothing from `local/` is tracked by git (`test/no-recorded-data.test.mjs`).
