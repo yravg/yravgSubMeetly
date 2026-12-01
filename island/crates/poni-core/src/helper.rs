@@ -289,6 +289,59 @@ pub fn parse_notes(body: &str) -> Option<Vec<Note>> {
     Some(v.get("notes")?.as_array()?.iter().filter_map(parse_note).collect())
 }
 
+/// One industry vocabulary pack reported by `GET /packs`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PackInfo {
+    pub slug: String,
+    pub name: String,
+}
+
+/// Parse `GET /packs` (`{"field":...,"packs":[{"slug":...,"name":...}, ...]}`).
+pub fn parse_packs(body: &str) -> Vec<PackInfo> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return Vec::new() };
+    let Some(arr) = v.get("packs").and_then(Value::as_array) else { return Vec::new() };
+    arr.iter()
+        .filter_map(|p| {
+            let slug = text(p, "slug")?.trim().to_string();
+            let name = text(p, "name").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| slug.clone());
+            (!slug.is_empty() && slug != "general").then_some(PackInfo { slug, name })
+        })
+        .collect()
+}
+
+/// Choices for the "Meeting field" picker: always `"general"` ("General") first, then the engine's
+/// packs, plus the saved slug if the engine is unreachable (or does not list it).
+pub fn meeting_field_options(saved: &str, packs: &[PackInfo]) -> Vec<(String, String)> {
+    let mut out = vec![("general".to_string(), "General".to_string())];
+    for p in packs {
+        if !out.iter().any(|(s, _)| s == &p.slug) {
+            out.push((p.slug.clone(), p.name.clone()));
+        }
+    }
+    let saved = saved.trim();
+    if !saved.is_empty() && saved != "general" && !out.iter().any(|(s, _)| s == saved) {
+        out.push((saved.to_string(), saved.to_string()));
+    }
+    out
+}
+
+/// Display label for `saved` given the engine's `packs`.
+pub fn meeting_field_label(saved: &str, packs: &[PackInfo]) -> String {
+    let key = saved.trim();
+    if key.is_empty() || key == "general" {
+        return "General".to_string();
+    }
+    packs.iter().find(|p| p.slug == key).map_or_else(|| key.to_string(), |p| p.name.clone())
+}
+
+/// Cycle `saved` by `step` through [`meeting_field_options`].
+pub fn step_meeting_field(saved: &str, step: i32, packs: &[PackInfo]) -> String {
+    let opts = meeting_field_options(saved, packs);
+    let key = saved.trim();
+    let at = opts.iter().position(|(s, _)| s == key).unwrap_or(0) as i32;
+    opts[(at + step).rem_euclid(opts.len() as i32) as usize].0.clone()
+}
+
 /// What the island knows of the helper.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Snapshot {
@@ -298,8 +351,10 @@ pub struct Snapshot {
     pub live: Option<Live>,
     /// Where the side panel wants live captions (`GET /ui-prefs`, `captionSurface`).
     pub surface: Surface,
-    /// The spoken and target language the engine keeps (`GET /ui-prefs`).
+    /// The spoken and target language (and meeting field) the engine keeps (`GET /ui-prefs`).
     pub langs: crate::lang_prefs::LangPrefs,
+    /// Industry packs reported by `GET /packs` (empty when the engine is older or unreachable).
+    pub packs: Vec<PackInfo>,
 }
 
 /// Where live captions show: the page overlay, the island, or both.
@@ -565,7 +620,9 @@ pub fn fetch(port: u16) -> Result<Snapshot, String> {
     let live = request(port, "GET", "/live", None).ok().filter(|(code, _)| *code == 200).and_then(|(_, body)| parse_live(&body));
     // Missing on an older helper (404) = the overlay only.
     let prefs = request(port, "GET", "/ui-prefs", None).ok().filter(|(code, _)| *code == 200).map(|(_, b)| b).unwrap_or_default();
-    Ok(Snapshot { health, notes, live, surface: parse_surface(&prefs), langs: crate::lang_prefs::parse(&prefs) })
+    // Missing on an older helper (404) = General only.
+    let packs = request(port, "GET", "/packs", None).ok().filter(|(code, _)| *code == 200).map(|(_, b)| parse_packs(&b)).unwrap_or_default();
+    Ok(Snapshot { health, notes, live, surface: parse_surface(&prefs), langs: crate::lang_prefs::parse(&prefs), packs })
 }
 
 /// `POST /notes` with a body from [`decide`].
@@ -601,6 +658,10 @@ pub struct Draft {
     pub translate_via: String,
     /// The model repository id that produced the translation (e.g. "Helsinki-NLP/opus-mt-en-id").
     pub translate_model: String,
+    /// The spoken language the engine used or detected (when reported).
+    pub language: String,
+    /// Number of glossary / heard-as fixes applied by the engine (when reported).
+    pub fixes: u32,
 }
 
 impl Draft {
@@ -624,6 +685,8 @@ pub fn parse_draft(code: u16, body: &str) -> Result<Draft, String> {
             asr_via: text(&v, "asr_via").unwrap_or_default(),
             translate_via: text(&v, "translate_via").unwrap_or_default(),
             translate_model: text(&v, "translate_model").unwrap_or_default(),
+            language: text(&v, "language").unwrap_or_default(),
+            fixes: v.get("fixes").and_then(Value::as_u64).unwrap_or(0) as u32,
         });
     }
     if code == 409 && v.as_ref().and_then(|v| text(v, "code")).as_deref() == Some("model-not-downloaded") {
@@ -647,16 +710,13 @@ pub fn post_draft(port: u16, src: &str, tgt: &str, interim: bool, pcm: &[u8]) ->
 /// `POST /draft`, optionally translating interims in parallel (`translate_interim = true`, using
 /// fast OPUS-MT when downloaded).
 pub fn post_draft_with(port: u16, src: &str, tgt: &str, interim: bool, translate_interim: bool, pcm: &[u8]) -> Result<Draft, String> {
+    post_draft_ctx(port, src, tgt, interim, translate_interim, &crate::capture::DraftCtx::default(), pcm)
+}
+
+/// `POST /draft` with meeting field, session id, and previous final source line context.
+pub fn post_draft_ctx(port: u16, src: &str, tgt: &str, interim: bool, translate_interim: bool, ctx: &crate::capture::DraftCtx<'_>, pcm: &[u8]) -> Result<Draft, String> {
     // shortcut: 25 s wait; a cold model load can take longer, and then the next window retries.
-    let path = if interim {
-        if translate_interim && tgt != crate::capture::NO_TRANSLATION {
-            crate::capture::interim_translate_draft_path(src, tgt)
-        } else {
-            crate::capture::interim_draft_path(src)
-        }
-    } else {
-        crate::capture::draft_path(src, tgt)
-    };
+    let path = crate::capture::draft_path_with(src, tgt, interim, translate_interim, ctx);
     let (code, body) = request_bytes(port, "POST", &path, "application/octet-stream", pcm, Duration::from_secs(25))?;
     parse_draft(code, &body)
 }
@@ -1396,5 +1456,28 @@ mod tests {
         v.snap.notes.retain(|n| n.id != "b");
         assert_eq!(v.note().unwrap().id, "c", "a deleted meeting falls back to the newest");
         assert_eq!(note_state(&Link::Online, v.note()), PageState::Empty);
+    }
+
+    #[test]
+    fn packs_parse_and_meeting_field_steps_with_offline_fallback() {
+        let body = r#"{"field":"general","packs":[{"slug":"epci-offshore","name":"EPCI offshore oil and gas","terms":137,"ownerTerms":0},{"slug":"banking","name":"Banking and Islamic finance","terms":90,"ownerTerms":0}]}"#;
+        let packs = parse_packs(body);
+        assert_eq!(packs.len(), 2);
+        assert_eq!(meeting_field_label("general", &packs), "General");
+        assert_eq!(meeting_field_label("epci-offshore", &packs), "EPCI offshore oil and gas");
+        assert_eq!(step_meeting_field("general", 1, &packs), "epci-offshore");
+        assert_eq!(step_meeting_field("epci-offshore", 1, &packs), "banking");
+        assert_eq!(step_meeting_field("banking", 1, &packs), "general");
+        assert_eq!(step_meeting_field("general", -1, &packs), "banking");
+        // Offline (no packs): General + saved value.
+        assert_eq!(meeting_field_options("epci-offshore", &[]), vec![("general".into(), "General".into()), ("epci-offshore".into(), "epci-offshore".into())]);
+        assert_eq!(meeting_field_label("epci-offshore", &[]), "epci-offshore");
+        assert_eq!(step_meeting_field("epci-offshore", 1, &[]), "general");
+        assert_eq!(step_meeting_field("general", 1, &[]), "general");
+        // Parse draft carries optional language and fixes while keeping older engines working.
+        let d = parse_draft(200, r#"{"source":"SIMOPS check","translation":"cek SIMOPS","language":"en","fixes":2}"#).unwrap();
+        assert_eq!((d.language.as_str(), d.fixes), ("en", 2));
+        let old = parse_draft(200, r#"{"source":"hello","translation":"halo"}"#).unwrap();
+        assert_eq!((old.language.as_str(), old.fixes), ("", 0));
     }
 }

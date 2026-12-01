@@ -154,6 +154,8 @@ pub struct Settings {
     pub source_lang: String,
     /// Language captions and lyrics are translated into.
     pub target_lang: String,
+    /// Industry pack slug for live captions (`general` = none). Shared with the engine via `/ui-prefs`.
+    pub meeting_field: String,
     /// Live captions were on when the island last ran.
     pub captions_on: bool,
     /// What those captions listened to (`capture::Source::key`): the next start reopens the same
@@ -320,6 +322,7 @@ impl Default for Settings {
             video_transcript: true,
             source_lang: "auto".into(),
             target_lang: "en".into(),
+            meeting_field: "general".into(),
             captions_on: false,
             captions_source: "pc".into(),
             model_source: "huggingface".into(),

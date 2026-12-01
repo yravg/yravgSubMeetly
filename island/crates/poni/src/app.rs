@@ -1874,7 +1874,7 @@ impl App {
             let started = if fast_win {
                 svc.livecap_start(&sink, port, &src, &tgt, origin, latency.timing().hang_s)
             } else {
-                svc.capture_start(&sink, port, &src, &tgt, source, &mic, latency, self.st.settings.refine_captions, self.st.settings.refine_interval_ms)
+                svc.capture_start(&sink, port, &src, &tgt, &self.st.settings.meeting_field, source, &mic, latency, self.st.settings.refine_captions, self.st.settings.refine_interval_ms)
             };
             self.st.capture = match started {
                 Ok(()) => poni_core::capture::CaptureState::On,
@@ -2760,24 +2760,27 @@ impl App {
         }
     }
 
-    /// The engine keeps the spoken and target language (`/ui-prefs`), so the extension and the app
-    /// share them: its word wins when it changes or at the start; if it has none yet, ours go up.
+    /// The engine keeps the spoken/target language and meeting field (`/ui-prefs`), so the extension
+    /// and the app share them: its word wins when it changes or at the start; if it has none yet, ours go up.
     fn on_engine_langs(&mut self, engine: &poni_core::lang_prefs::LangPrefs) {
-        use poni_core::lang_prefs::{patch_body, Step};
-        let (src, tgt) = (self.st.settings.source_lang.clone(), self.st.settings.target_lang.clone());
-        match self.st.lang_sync.on_engine(engine, &src, &tgt) {
+        use poni_core::lang_prefs::{patch_body_with_field, Step};
+        let (src, tgt, field) = (self.st.settings.source_lang.clone(), self.st.settings.target_lang.clone(), self.st.settings.meeting_field.clone());
+        match self.st.lang_sync.on_engine(engine, &src, &tgt, &field) {
             Step::Nothing => {}
             Step::Push => {
                 if let Some(s) = self.services.as_ref() {
-                    s.helper_post_prefs(patch_body(&src, &tgt));
+                    s.helper_post_prefs(patch_body_with_field(&src, &tgt, &field));
                 }
             }
-            Step::Adopt { src, tgt } => {
+            Step::Adopt { src, tgt, field } => {
                 if let Some(s) = src {
                     self.st.settings.source_lang = s;
                 }
                 if let Some(t) = tgt {
                     self.st.settings.target_lang = t;
+                }
+                if let Some(f) = field {
+                    self.st.settings.meeting_field = f;
                 }
                 self.st.cmd(Command::SaveSettings);
             }
@@ -2815,21 +2818,27 @@ impl App {
         }
         let retranslate = before.lyrics_translate != now.lyrics_translate || before.target_lang != now.target_lang;
         let new_language = before.source_lang != now.source_lang || before.target_lang != now.target_lang;
+        let new_field = before.meeting_field != now.meeting_field;
         let new_caption_target = new_language || before.translate_captions != now.translate_captions;
         let new_latency = before.latency_mode != now.latency_mode;
         let new_refine = before.refine_captions != now.refine_captions || before.refine_interval_ms != now.refine_interval_ms;
         if retranslate {
             self.start_lyric_translation();
         }
-        // The engine keeps the languages for the extension and the app too (a no-op post when it just told us).
-        if new_language {
+        // The engine keeps the languages and meeting field for the extension and the app too (a no-op post when it just told us).
+        if new_language || new_field {
             if let Some(s) = self.services.as_ref() {
-                s.helper_post_prefs(poni_core::lang_prefs::patch_body(&self.st.settings.source_lang, &self.st.settings.target_lang));
+                s.helper_post_prefs(poni_core::lang_prefs::patch_body_with_field(&self.st.settings.source_lang, &self.st.settings.target_lang, &self.st.settings.meeting_field));
             }
         }
-        // Running captions pick up a new language or translation choice at once.
+        // Running captions pick up a new language, translation choice, or meeting field at once.
         if new_caption_target && self.st.capture.running() {
             self.retune_captions();
+        }
+        if new_field && self.st.capture.running() {
+            if let Some(svc) = self.services.as_ref() {
+                svc.capture_field(&self.st.settings.meeting_field);
+            }
         }
         if new_latency {
             self.apply_latency();

@@ -276,6 +276,8 @@ pub struct CaptureService {
     /// Spoken and target language, read before each request: a change in Settings reaches the
     /// next window without restarting the device reader.
     langs: Arc<Mutex<(String, String)>>,
+    /// Industry pack slug (`"general"` or a pack slug), read before each `/draft` request.
+    field: Arc<Mutex<String>>,
     /// The microphone's level (f32 bits, RMS of the last packets) for Live's mic chip.
     level: Arc<AtomicU32>,
     /// The Latency mode (its place in `Latency::ALL`): its timing shapes the next utterance.
@@ -336,6 +338,23 @@ impl CaptureService {
         refine_interval_ms: u32,
         run: impl FnOnce(LoopCtx) + Send + 'static,
     ) -> std::io::Result<Self> {
+        Self::spawn_with_field(sink, port, src, tgt, "general".into(), log, latency, refine_on, refine_interval_ms, run)
+    }
+
+    /// Like [`Self::spawn_with_refine`], with an initial meeting field slug for `/draft`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_field(
+        sink: EventSink,
+        port: u16,
+        src: String,
+        tgt: String,
+        meeting_field: String,
+        log: SessionLog,
+        latency: Latency,
+        refine_on: bool,
+        refine_interval_ms: u32,
+        run: impl FnOnce(LoopCtx) + Send + 'static,
+    ) -> std::io::Result<Self> {
         let health = Arc::new(Health { sink: sink.clone(), st: Mutex::new(HealthState { sent: Some(CaptureState::On), ..Default::default() }) });
         let slot: Slot = Arc::default();
         let level = Arc::new(AtomicU32::new(0));
@@ -344,17 +363,24 @@ impl CaptureService {
         let (done_tx, done) = channel::<()>();
 
         let langs = Arc::new(Mutex::new((src, tgt)));
+        let field = Arc::new(Mutex::new(meeting_field));
+        let session_id = new_session_id();
         let refine = Arc::new(AtomicBool::new(refine_on));
         let refine_ms = Arc::new(AtomicU32::new(refine_interval_ms));
-        let (h, s, l, r_flag) = (health.clone(), slot.clone(), langs.clone(), refine.clone());
-        std::thread::Builder::new().name("poni-capture-post".into()).spawn(move || post_loop(port, l, r_flag, wake_rx, s, h, log))?;
+        let (h, s, l, f, r_flag) = (health.clone(), slot.clone(), langs.clone(), field.clone(), refine.clone());
+        std::thread::Builder::new().name("poni-capture-post".into()).spawn(move || post_loop(port, l, f, session_id, r_flag, wake_rx, s, h, log))?;
         let mode = Arc::new(AtomicU8::new(latency_index(latency)));
         let ctx = LoopCtx { stop: rx, health: health.clone(), slot, wake: wake_tx, level: level.clone(), latency: mode.clone(), refine: refine.clone(), refine_ms: refine_ms.clone() };
         let thread = std::thread::Builder::new().name("poni-capture".into()).spawn(move || {
             run(ctx);
             let _ = done_tx.send(());
         })?;
-        Ok(Self { tx, done, thread: Some(thread), health, langs, level, latency: mode, refine, refine_ms })
+        Ok(Self { tx, done, thread: Some(thread), health, langs, field, level, latency: mode, refine, refine_ms })
+    }
+
+    /// Updates the meeting field slug for the next `/draft` window without restarting capture.
+    pub fn set_field(&self, field: String) {
+        *self.field.lock().unwrap_or_else(|e| e.into_inner()) = field;
     }
 
     /// A new Latency mode: the next utterance is cut with its timing, with no restart.
@@ -500,12 +526,21 @@ pub fn offer(slot: &Slot, wake: &Sender<()>, job: Job) {
     }
 }
 
-fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, refine: Arc<AtomicBool>, wake: Receiver<()>, slot: Slot, health: Arc<Health>, log: SessionLog) {
+fn new_session_id() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("cap-{ts:x}-{n}")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, field: Arc<Mutex<String>>, session_id: String, refine: Arc<AtomicBool>, wake: Receiver<()>, slot: Slot, health: Arc<Health>, log: SessionLog) {
     // The engine never downloads by itself: without the speech model a /draft answers 409. So the
     // window is not even sent while /models says it is not there, and a 409 closes the gate until
     // it says it is (a download the person pressed). The translation model is not a gate: the
     // engine captions without it and each answer says so in `translateState`.
     let mut speech = Gate::default();
+    let mut last_final_source = String::new();
     // Start says at once when the engine does not answer, not after the first window's 25 s wait.
     if engine_body(port, "/health").is_none() {
         health.engine(Some(engine_problem("no response")));
@@ -517,6 +552,7 @@ fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, refine: Arc<AtomicB
         }
         let Some(Job { audio: window, side, who, last }) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else { continue };
         let (src, tgt) = langs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let field_s = field.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let (src_s, tgt_s) = (src.as_str(), tgt.as_str());
         let refine_on = refine.load(Ordering::Relaxed);
         if !speech.open(|| speech_on_disk(port)) {
@@ -524,7 +560,8 @@ fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, refine: Arc<AtomicB
             continue;
         }
         let asked = Instant::now();
-        let answer = helper::post_draft_with(port, src_s, tgt_s, !last, refine_on, &pcm_bytes(&window));
+        let ctx = poni_core::capture::DraftCtx { field: &field_s, session: &session_id, prev: &last_final_source };
+        let answer = helper::post_draft_ctx(port, src_s, tgt_s, !last, refine_on, &ctx, &pcm_bytes(&window));
         // The log is locked before the check: Stop sets `stopped` before it takes the session from
         // this log, so an answer kept here is saved with this session and never lands in the next.
         let mut l = log.lock().unwrap_or_else(|e| e.into_inner());
@@ -555,6 +592,7 @@ fn post_loop(port: u16, langs: Arc<Mutex<(String, String)>>, refine: Arc<AtomicB
                     let span = window.len() as f64 / poni_core::capture::RATE as f64;
                     let cloud = d.cloud();
                     let raw_source = d.source.clone();
+                    last_final_source = raw_source.clone();
                     let draft_tr = d.translation.clone();
                     l.push(poni_core::capture::tagged(side, &d.source), d.translation, span);
                     let line_idx = l.lines.len().saturating_sub(1);

@@ -493,6 +493,62 @@ pub fn interim_translate_draft_path(src: &str, tgt: &str) -> String {
     format!("/draft?src={src}&tgt={tgt}&interim=1")
 }
 
+/// Extra per-window context sent on `POST /draft` (A04/A07). Empty fields are omitted so an
+/// older engine that ignores unknown params keeps working unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DraftCtx<'a> {
+    pub field: &'a str,
+    pub session: &'a str,
+    pub prev: &'a str,
+}
+
+/// Maximum character count of `prev` sent to `/draft`.
+pub const DRAFT_PREV_MAX_CHARS: usize = 300;
+
+/// Trim `s` and keep at most `max_chars` characters (the tail when longer, so the most recent
+/// words stay in the speech prompt).
+pub fn clamp_prev(s: &str, max_chars: usize) -> &str {
+    let s = s.trim();
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s;
+    }
+    let skip = count - max_chars;
+    match s.char_indices().nth(skip) {
+        Some((idx, _)) => &s[idx..],
+        None => "",
+    }
+}
+
+/// Build a `/draft` path with optional `interim=1`, `field`, `session`, and URL-encoded `prev`.
+pub fn draft_path_with(src: &str, tgt: &str, interim: bool, translate_interim: bool, ctx: &DraftCtx<'_>) -> String {
+    let mut path = if interim {
+        if translate_interim && tgt != NO_TRANSLATION {
+            interim_translate_draft_path(src, tgt)
+        } else {
+            interim_draft_path(src)
+        }
+    } else {
+        draft_path(src, tgt)
+    };
+    let field = ctx.field.trim();
+    if !field.is_empty() {
+        path.push_str("&field=");
+        path.push_str(&crate::urlenc::encode(field));
+    }
+    let session = ctx.session.trim();
+    if !session.is_empty() {
+        path.push_str("&session=");
+        path.push_str(&crate::urlenc::encode(session));
+    }
+    let prev = clamp_prev(ctx.prev, DRAFT_PREV_MAX_CHARS);
+    if !prev.is_empty() {
+        path.push_str("&prev=");
+        path.push_str(&crate::urlenc::encode(prev));
+    }
+    path
+}
+
 /// What the capture says while the speech model is not on disk. The engine never downloads by
 /// itself (a `/draft` answers 409 `model-not-downloaded`), so no audio is sent until the person
 /// has pressed Download.
@@ -1186,5 +1242,20 @@ mod tests {
         assert_eq!(caption_target(false, "en"), NO_TRANSLATION);
         assert!(!needs_translation_model("auto", NO_TRANSLATION));
         assert!(translation_hint(Some(TranslateState::Missing), "auto", NO_TRANSLATION).is_none());
+    }
+
+    #[test]
+    fn draft_path_with_adds_field_session_and_clamped_encoded_prev() {
+        let ctx = DraftCtx { field: "epci-offshore", session: "cap-1", prev: "check SIMOPS & J-tube" };
+        let p = draft_path_with("en", "id", false, false, &ctx);
+        assert_eq!(p, "/draft?src=en&tgt=id&field=epci-offshore&session=cap-1&prev=check%20SIMOPS%20%26%20J-tube");
+        let interim = draft_path_with("auto", "id", true, false, &ctx);
+        assert!(interim.starts_with("/draft?src=auto&tgt=none&interim=1&field=epci-offshore&session=cap-1&prev="));
+        let empty = draft_path_with("en", "id", false, false, &DraftCtx::default());
+        assert_eq!(empty, "/draft?src=en&tgt=id");
+        let long = "a".repeat(350);
+        assert_eq!(clamp_prev(&long, DRAFT_PREV_MAX_CHARS).chars().count(), DRAFT_PREV_MAX_CHARS);
+        let thai = "ก".repeat(320);
+        assert_eq!(clamp_prev(&thai, DRAFT_PREV_MAX_CHARS).chars().count(), DRAFT_PREV_MAX_CHARS);
     }
 }
