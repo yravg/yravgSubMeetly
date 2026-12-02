@@ -613,3 +613,17 @@ Fitur besar; status per langkah ada di `docs/handoff/pill-meetings.md`, rencana 
 - All ASEAN languages in every picker (Tetum translate-into only), 31 industry packs (Meeting field), speech prompt, live heard-as fix in the engine, term-aware translation, script check, language lock. Status, gates and next steps: `docs/handoff/asean-languages.md`; plan `docs/roadmap/asean-languages.md`.
 - Workers: Antigravity `agy` with `gemini-4-neon-medium` (owner's choice, 2026-12-02), Orca run run_92a3cfbb384c.
 
+## Island 1.6.1: ASEAN Wave 2 — A20 benchmark, A16 context MT, A14 Gemma 3 tier, A10 specialized ASR, A08 UI (2026-12-02)
+
+- Installed on the laptop: **1.6.1** (`island/dist/Kasi-Setup-1.6.1.exe`, 38.8 MB, sha256 `c653cbc4...14a1`), built in `E:\cargo-target\wpagpu` after freeing `E:\cargo-target\sm-calendar*` (~23.5 GB; `E:` now ~24 GB free). Note: silent install needs `/FORCECLOSEAPPLICATIONS` alongside `/CLOSEAPPLICATIONS` so headless `submeetly-engine.exe` closes cleanly; launch via `explorer.exe` with the exe path quoted (username has spaces).
+- Completed remaining ASEAN roadmap items:
+  - **A20 (`scripts/bench-asean.py`, `test/bench-asean.test.mjs`)**: local MT (chrF++), code-switching (A09), context latency (A16), and FLEURS ASR (WER/CER) harness writing reports to `local/bench-asean/`. Baseline on `Qwen3-1.7B-GGUF`: mean 47.62 chrF++ (strong on `id/vi/th/ms` 55–76, weak on `km` 23.3 / `ta` 17.9 / `my` 15.3 / `lo` 6.0 / `tet` 5.1; all non-Latin script ratios 1.000).
+  - **A16 (`translate.rs`, `engine.rs`, `app.rs`)**: bounded previous-line context (`Context (do not translate): …`, 80 chars fast / 160 chars accurate) wired through `/draft` and `/translate?prev=&field=`. Measured live on `Qwen3-1.7B-GGUF`: **+5.1%** p50 latency (967.5 → 1016.7 ms, PASS `<= +10%`).
+  - **A14 (`translate.rs`, `models.rs`)**: native `quantized_gemma3` GGUF support (SentencePiece Unigram GGUF tokenizer + Gemma chat template) + catalog rows `bullerwins/translategemma-4b-it-GGUF` and `aisingapore/Gemma-SEA-LION-v4-4B-VL-GGUF`.
+  - **A10 (`ggml.rs`, `whisper.rs`, `models.rs`)**: per-model GGML repo + `no_timestamps` flag, adding Pathumma Thai, Thonburian Thai, and PhoWhisper Vietnamese (`no_timestamps = true`) catalog rows.
+  - **A08 (`src/lib/notes-api.js`, `src/minutes.js`, `dist/minutes.js`)**: Minutes "Apply correction" teaches the active pack via `POST /packs/heard`.
+  - **A09 & packs**: restored `WHO`, `FAST`, `CAR`, `A*STAR`, `ASEAN` across 8 packs; A09 code-switching test kept 21/21 (100.0%) verbatim Latin jargon terms across `id, th, ms, tl, vi`.
+- Gates: JS 80/80 pass; engine lib 221/224 pass (same 3 pre-existing Windows env failures in untouched files); `clippy -D warnings` 0 warnings; island release tests pass (669 `poni-core` + `poni` suites, 0 fail); live `/models` 22 rows, `/packs` 31 packs.
+- Not run: downloading and live-benchmarking the 2.49 GB Gemma 3 GGUFs or 1.08–1.53 GB Thai/Vietnamese GGMLs against FLEURS/FLORES+ (`HF_TOKEN` needed for `flores_plus` with `tet_Latn`).
+- Preserved untouched in working tree (from other sessions): `island/crates/poni/src/pill/quick_captions.rs`, `engine-rs/engine/packs/epci-offshore.csv`, `docs/handoff/worktree-cleanup-2026-12-02.md`.
+

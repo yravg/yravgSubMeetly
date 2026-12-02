@@ -10,16 +10,87 @@ use anyhow::Result;
 
 use crate::whisper::{Segment, Task};
 
-/// The Hugging Face repo serving every GGML file.
+/// The default Hugging Face repo serving standard whisper.cpp GGML files.
 pub const GGML_REPO: &str = "ggerganov/whisper.cpp";
+
+/// One GGML speech model backed by whisper.cpp (standard or language-specialized fine-tune).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GgmlSpec {
+    pub id: &'static str,
+    pub repo: &'static str,
+    pub file: &'static str,
+    /// Some fine-tuned Whisper models (e.g. PhoWhisper) hallucinate when timestamps are enabled.
+    pub no_timestamps: bool,
+}
+
+/// Every cataloged GGML speech model, including ASEAN language-specialized Whisper fine-tunes (A10).
+pub const GGML_SPECS: [GgmlSpec; 6] = [
+    GgmlSpec {
+        id: "ggml/whisper-base",
+        repo: GGML_REPO,
+        file: "ggml-base.bin",
+        no_timestamps: false,
+    },
+    GgmlSpec {
+        id: "ggml/whisper-medium-q5_0",
+        repo: GGML_REPO,
+        file: "ggml-medium-q5_0.bin",
+        no_timestamps: false,
+    },
+    GgmlSpec {
+        id: "ggml/whisper-large-v3-turbo-q5_0",
+        repo: GGML_REPO,
+        file: "ggml-large-v3-turbo-q5_0.bin",
+        no_timestamps: false,
+    },
+    GgmlSpec {
+        id: "ggml/pathumma-whisper-th-large-v3-q5_0",
+        repo: "erumtw/pathumma-whisper-th-large-v3-ggml",
+        file: "ggml-pathumma-th-large-v3-q5_0.bin",
+        no_timestamps: false,
+    },
+    GgmlSpec {
+        id: "ggml/thonburian-whisper-th-large-v3-q5_0",
+        repo: "Freitag621/thonburian-whisper-large-v3-ggml",
+        file: "thonburian-large-v3-q5_0.bin",
+        no_timestamps: false,
+    },
+    GgmlSpec {
+        id: "ggml/phowhisper-vi-medium",
+        repo: "dongxiat/ggml-PhoWhisper-medium",
+        file: "ggml-PhoWhisper-medium.bin",
+        no_timestamps: true,
+    },
+];
+
+/// Look up a cataloged GGML speech spec by catalog id.
+pub fn ggml_spec(id: &str) -> Option<GgmlSpec> {
+    GGML_SPECS.iter().copied().find(|spec| spec.id == id)
+}
 
 /// The GGML file catalog id `id` runs, or `None` for a candle model.
 pub fn ggml_file(id: &str) -> Option<String> {
+    if let Some(spec) = ggml_spec(id) {
+        return Some(spec.file.to_string());
+    }
     id.strip_prefix("ggml/whisper-")
         .map(|name| format!("ggml-{name}.bin"))
 }
 
-/// The hub cache [`GGML_REPO`] is kept in for `id`: inside `id`'s own folder of `cache`.
+/// The Hugging Face repo holding the GGML file for `id`, or `None` for a candle model.
+pub fn ggml_repo(id: &str) -> Option<&'static str> {
+    if let Some(spec) = ggml_spec(id) {
+        return Some(spec.repo);
+    }
+    id.strip_prefix("ggml/whisper-").map(|_| GGML_REPO)
+}
+
+/// Whether `whisper.cpp` must disable timestamp decoding for this model (e.g. PhoWhisper).
+pub fn ggml_no_timestamps(id: &str) -> bool {
+    ggml_spec(id).is_some_and(|spec| spec.no_timestamps)
+}
+
+/// The hub cache for `id`: inside `id`'s own folder of `cache`.
 pub fn hub_dir(cache: &Path, id: &str) -> PathBuf {
     crate::models::model_root(cache, id)
 }
@@ -32,13 +103,8 @@ pub fn fetch(
     finished: &mut dyn FnMut(&Path),
 ) -> Result<()> {
     let file = ggml_file(id).ok_or_else(|| anyhow::anyhow!("{id} is not a GGML model"))?;
-    let path = crate::ml::hub_file_with(
-        &hub_dir(cache, id),
-        GGML_REPO,
-        None,
-        &file,
-        progress.cloned(),
-    )?;
+    let repo = ggml_repo(id).unwrap_or(GGML_REPO);
+    let path = crate::ml::hub_file_with(&hub_dir(cache, id), repo, None, &file, progress.cloned())?;
     finished(&path);
     Ok(())
 }
@@ -57,20 +123,27 @@ mod run {
         state: WhisperState,
         /// The GPU it runs on, `None` on the CPU.
         gpu: Option<String>,
+        no_timestamps: bool,
         _ctx: WhisperContext,
     }
 
     impl GgmlAsr {
         pub fn load(path: &Path, want_gpu: bool) -> Result<Self> {
+            Self::load_with_options(path, want_gpu, false)
+        }
+
+        pub fn load_with_options(path: &Path, want_gpu: bool, no_timestamps: bool) -> Result<Self> {
             if !vulkan_loader() {
                 anyhow::bail!("GGML models need vulkan-1.dll, which is missing (reinstall Kasi)");
             }
             whisper_rs::install_logging_hooks();
             let picked = if want_gpu { pick_gpu() } else { None };
-            let mut params = WhisperContextParameters::default();
-            params.use_gpu = picked.is_some();
-            params.flash_attn = picked.is_some();
-            params.gpu_device = picked.as_ref().map_or(0, |(index, _)| *index);
+            let params = WhisperContextParameters {
+                use_gpu: picked.is_some(),
+                flash_attn: picked.is_some(),
+                gpu_device: picked.as_ref().map_or(0, |(index, _)| *index),
+                ..WhisperContextParameters::default()
+            };
             let gpu = picked.map(|(_, name)| name);
             let ctx = WhisperContext::new_with_params(path, params)
                 .map_err(|e| anyhow::anyhow!("load {}: {e}", path.display()))?;
@@ -80,6 +153,7 @@ mod run {
             Ok(Self {
                 state,
                 gpu,
+                no_timestamps,
                 _ctx: ctx,
             })
         }
@@ -119,6 +193,9 @@ mod run {
             params.set_language(Some(language.unwrap_or("auto")));
             params.set_translate(matches!(task, Task::Translate));
             params.set_no_context(true);
+            if self.no_timestamps {
+                params.set_no_timestamps(true);
+            }
             let clean_prompt = prompt
                 .map(|p| p.replace('\0', ""))
                 .filter(|p| !p.trim().is_empty());
@@ -245,7 +322,44 @@ mod tests {
             ggml_file("ggml/whisper-base").as_deref(),
             Some("ggml-base.bin")
         );
+        assert_eq!(
+            ggml_file("ggml/pathumma-whisper-th-large-v3-q5_0").as_deref(),
+            Some("ggml-pathumma-th-large-v3-q5_0.bin")
+        );
+        assert_eq!(
+            ggml_repo("ggml/pathumma-whisper-th-large-v3-q5_0"),
+            Some("erumtw/pathumma-whisper-th-large-v3-ggml")
+        );
+        assert_eq!(
+            ggml_file("ggml/phowhisper-vi-medium").as_deref(),
+            Some("ggml-PhoWhisper-medium.bin")
+        );
+        assert!(ggml_no_timestamps("ggml/phowhisper-vi-medium"));
+        assert!(!ggml_no_timestamps("ggml/whisper-large-v3-turbo-q5_0"));
         assert_eq!(ggml_file("openai/whisper-base"), None);
+        assert_eq!(ggml_repo("openai/whisper-base"), None);
+    }
+
+    #[test]
+    fn custom_repo_ggml_model_counts_as_downloaded_from_its_own_repo() {
+        use crate::models::{cache_state, Kind};
+        let cache = std::env::temp_dir().join(format!("sm-ggml-th-{}", std::process::id()));
+        let id = "ggml/pathumma-whisper-th-large-v3-q5_0";
+        assert!(!cache_state(&cache, id, Kind::Asr).downloaded);
+        let repo = crate::models::model_root(
+            &hub_dir(&cache, id),
+            "erumtw/pathumma-whisper-th-large-v3-ggml",
+        );
+        std::fs::create_dir_all(repo.join("snapshots/rev1")).unwrap();
+        std::fs::create_dir_all(repo.join("refs")).unwrap();
+        std::fs::write(repo.join("refs/main"), "rev1").unwrap();
+        std::fs::write(
+            repo.join("snapshots/rev1/ggml-pathumma-th-large-v3-q5_0.bin"),
+            b"weights",
+        )
+        .unwrap();
+        assert!(cache_state(&cache, id, Kind::Asr).downloaded);
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

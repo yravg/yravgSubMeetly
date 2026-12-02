@@ -29,7 +29,7 @@ import { serializeMeetingMarkdown, serializeMeetingCsv } from './lib/notes-expor
 import { slidingNumber, autoHeight, highlight } from './lib/motion.js';
 import { mountExtras } from './minutes-extras.js';
 import { startEngineSync, engineOrigin } from './lib/engine-sync.js';
-import { notesExport } from './lib/notes-api.js';
+import { notesExport, teachPackCorrection } from './lib/notes-api.js';
 import { meetingToDoc } from './lib/notes-sync.js';
 import { mountDraftOptions } from './minutes-draft.js';
 import { mountDock } from './minutes-dock.js';
@@ -1447,7 +1447,9 @@ async function doApplyCorrection() {
   const m = activeMeeting();
   const it = activeItem();
   if (!m || !it?.correction) return;
+  const corr = it.correction;
   replaceActive(await applyCorrectionAndSave(m, it.ref, { by: state.me || 'local' }));
+  void teachPackCorrection(engineOrigin(), corr);
   toast(T('correctionApplied'));
   paint();
 }

@@ -59,9 +59,14 @@ impl WhisperAsr {
             #[cfg(feature = "whisper-cpp")]
             {
                 let dir = crate::ggml::hub_dir(cache, model);
-                let path =
-                    crate::ml::hub_file_with(&dir, crate::ggml::GGML_REPO, None, &file, None)?;
-                return Ok(Self::Ggml(crate::ggml::GgmlAsr::load(&path, want_gpu)?));
+                let repo = crate::ggml::ggml_repo(model).unwrap_or(crate::ggml::GGML_REPO);
+                let no_timestamps = crate::ggml::ggml_no_timestamps(model);
+                let path = crate::ml::hub_file_with(&dir, repo, None, &file, None)?;
+                return Ok(Self::Ggml(crate::ggml::GgmlAsr::load_with_options(
+                    &path,
+                    want_gpu,
+                    no_timestamps,
+                )?));
             }
             #[cfg(not(feature = "whisper-cpp"))]
             {

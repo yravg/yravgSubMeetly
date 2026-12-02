@@ -230,8 +230,9 @@ pub struct Spec {
 }
 
 /// Models the engine can run and `POST /engine/models` accepts. Whisper and Qwen are
-/// multilingual: one download serves every language, so there is no per-language model.
-pub const CATALOG: [Spec; 17] = [
+/// multilingual; specialized ASEAN GGML Whisper fine-tunes (A10) and ASEAN translation tiers (A14)
+/// are optional downloads in the same catalog.
+pub const CATALOG: [Spec; 22] = [
     spec(
         Kind::Asr,
         "openai/whisper-base",
@@ -276,6 +277,25 @@ pub const CATALOG: [Spec; 17] = [
         "Whisper large-v3 turbo q5 (GPU ready)",
         574_000_000,
     ),
+    // Language-specialized ASEAN Whisper fine-tunes (A10, whisper.cpp GGML).
+    spec(
+        Kind::Asr,
+        "ggml/pathumma-whisper-th-large-v3-q5_0",
+        "Pathumma Whisper Thai large-v3 q5 (GPU ready)",
+        1_081_000_000,
+    ),
+    spec(
+        Kind::Asr,
+        "ggml/thonburian-whisper-th-large-v3-q5_0",
+        "Thonburian Whisper Thai large-v3 q5 (GPU ready)",
+        1_081_000_000,
+    ),
+    spec(
+        Kind::Asr,
+        "ggml/phowhisper-vi-medium",
+        "PhoWhisper Vietnamese medium (GPU ready)",
+        1_534_000_000,
+    ),
     spec(
         Kind::Translate,
         "Qwen/Qwen2.5-0.5B-Instruct",
@@ -306,6 +326,19 @@ pub const CATALOG: [Spec; 17] = [
         "unsloth/Qwen3-1.7B-GGUF",
         "Qwen3 1.7B (balanced)",
         1_110_000_000,
+    ),
+    // ASEAN translation tier (A14, Gemma 3 Q4_K_M GGUF).
+    spec(
+        Kind::Translate,
+        "bullerwins/translategemma-4b-it-GGUF",
+        "TranslateGemma 4B (ASEAN & 55 langs)",
+        2_490_000_000,
+    ),
+    spec(
+        Kind::Translate,
+        "aisingapore/Gemma-SEA-LION-v4-4B-VL-GGUF",
+        "Gemma SEA-LION v4 4B (ASEAN)",
+        2_490_000_000,
     ),
     // OPUS-MT per pair (the pairs of `marian::PAIRS`); other pairs use the LLM.
     spec(
@@ -420,9 +453,12 @@ pub fn manual_dir(repo_id: &str) -> PathBuf {
 
 pub fn cache_state(cache: &Path, repo_id: &str, kind: Kind) -> CacheState {
     let ggml = crate::ggml::ggml_file(repo_id).filter(|_| kind == Kind::Asr);
-    // A GGML model keeps whisper.cpp's repo inside its own folder (`crate::ggml`).
-    let root = match ggml {
-        Some(_) => model_root(&model_root(cache, repo_id), crate::ggml::GGML_REPO),
+    let ggml_repo = ggml
+        .as_ref()
+        .map(|_| crate::ggml::ggml_repo(repo_id).unwrap_or(crate::ggml::GGML_REPO));
+    // A GGML model keeps its hub repo inside its own folder (`crate::ggml`).
+    let root = match ggml_repo {
+        Some(repo) => model_root(&model_root(cache, repo_id), repo),
         None => model_root(cache, repo_id),
     };
     let (mut bytes, mut partial_bytes) = (0, 0);
@@ -447,11 +483,7 @@ pub fn cache_state(cache: &Path, repo_id: &str, kind: Kind) -> CacheState {
         .flatten()
         .map(|entry| entry.path())
         .collect();
-    let manual = manual_dir(if ggml.is_some() {
-        crate::ggml::GGML_REPO
-    } else {
-        repo_id
-    });
+    let manual = manual_dir(ggml_repo.unwrap_or(repo_id));
     let have =
         |name: &str| snapshot_file(&snapshots, name).is_some() || manual.join(name).is_file();
     let gguf = crate::translate::gguf_file(repo_id).filter(|_| kind == Kind::Translate);

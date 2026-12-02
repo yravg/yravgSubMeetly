@@ -78,3 +78,53 @@ export async function notesExport(url, note, format) {
   }
   return { filename: j.filename, blob: new Blob([j.content], { type: 'text/markdown;charset=utf-8' }) };
 }
+
+/**
+ * Teach the active industry pack a misheard -> canonical spelling pair (A08).
+ */
+export async function packAddHeard(url, { field, term, heard }, fetchImpl = globalThis.fetch) {
+  const r = await fetchImpl(`${base(url)}/packs/heard`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ field, term, heard }),
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const err = new Error(body.error || `packs/heard ${r.status}`);
+    err.status = r.status;
+    throw err;
+  }
+  return body;
+}
+
+/**
+ * Best-effort A08 hook for Minutes "Apply correction": resolves the active meeting field from
+ * `/ui-prefs` when not supplied, then posts `{ field, term: to, heard: from }` to `/packs/heard`.
+ * Never throws so offline helpers or everyday-word rejections never disrupt Minutes editing.
+ */
+export async function teachPackCorrection(url, correction, { field, fetchImpl = globalThis.fetch } = {}) {
+  const heard = String(correction?.from ?? '').trim();
+  const term = String(correction?.to ?? '').trim();
+  if (!heard || !term || heard.toLowerCase() === term.toLowerCase()) {
+    return { ok: false, skipped: true };
+  }
+  if (typeof fetchImpl !== 'function') return { ok: false, skipped: true };
+  let targetField = String(field || '').trim();
+  if (!targetField) {
+    try {
+      const r = await fetchImpl(`${base(url)}/ui-prefs`);
+      if (r.ok) {
+        const j = await r.json();
+        targetField = String(j?.field || '').trim();
+      }
+    } catch {
+      // Helper unreachable: fall through to default field (POST will also fail gracefully).
+    }
+  }
+  if (!targetField) targetField = 'general';
+  try {
+    return await packAddHeard(url, { field: targetField, term, heard }, fetchImpl);
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}

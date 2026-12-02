@@ -698,16 +698,42 @@ impl App {
                 if text.trim().is_empty() {
                     return Ok(self.json_response(request, 200, json!({ "text": "" })));
                 }
+                let prev_arg = q
+                    .get("prev")
+                    .map(String::as_str)
+                    .filter(|s| !s.trim().is_empty());
+                let pack_entries = q
+                    .get("field")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .and_then(|field| self.packs.entries(field));
+                let hints = pack_entries
+                    .as_deref()
+                    .and_then(|entries| crate::translate::term_hints_line(&text, entries, &tgt));
                 let (out, model_id, via) = if fast {
-                    self.ml.translate_fast_with_via(&text, &src, &tgt)?
+                    self.ml.translate_fast_with_via_context(
+                        &text,
+                        &src,
+                        &tgt,
+                        hints.as_deref(),
+                        prev_arg,
+                    )?
                 } else {
                     let model_id = self.ml.translate_id().unwrap_or_default();
-                    let t = self
-                        .ml
-                        .with_translator(|mt| mt.translate(&text, &src, &tgt, false))?;
+                    let t = self.ml.with_translator(|mt| {
+                        mt.translate_with_context(
+                            &text,
+                            &src,
+                            &tgt,
+                            false,
+                            hints.as_deref(),
+                            prev_arg,
+                        )
+                    })?;
                     (t, model_id, "llm")
                 };
                 let out = clean_translation(&out);
+                let out = apply_draft_translation_pack(&out, pack_entries.as_deref(), &tgt);
                 // Fast latency (Windows Live Captions) sends each caption here: it is the Live page's line.
                 if q.get("live").is_some_and(|v| v == "1") {
                     self.record_live(&collapse_repeats(&text), &out, ms(), 0);
@@ -1016,15 +1042,21 @@ impl App {
         let hints = pack_entries
             .as_deref()
             .and_then(|entries| crate::translate::term_hints_line(&source, entries, tgt));
+        let prev_arg = (!prompt_prev.is_empty()).then_some(prompt_prev.as_str());
         let (translation, translate_model, translate_via) = if accurate {
             let model_id = self.ml.translate_id().unwrap_or_default();
             let t = self.ml.with_translator(|mt| {
-                mt.translate_with_hints(&source, src, tgt, false, hints.as_deref())
+                mt.translate_with_context(&source, src, tgt, false, hints.as_deref(), prev_arg)
             })?;
             (t, model_id, "llm")
         } else {
-            self.ml
-                .translate_fast_with_via_hints(&source, src, tgt, hints.as_deref())?
+            self.ml.translate_fast_with_via_context(
+                &source,
+                src,
+                tgt,
+                hints.as_deref(),
+                prev_arg,
+            )?
         };
         let translation = clean_translation(&translation);
         let translation = apply_draft_translation_pack(&translation, pack_entries.as_deref(), tgt);

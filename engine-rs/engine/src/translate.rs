@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use candle_core::quantized::gguf_file::{Content, Value as Gv};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
+use candle_transformers::models::quantized_gemma3::ModelWeights as Gemma3Q;
 use candle_transformers::models::quantized_qwen3::ModelWeights as Qwen3Q;
 use candle_transformers::models::qwen2::{Config, ModelForCausalLM};
 use hf_hub::progress::Progress;
@@ -341,6 +342,33 @@ pub fn term_hints_line(
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+/// Max characters of the previous caption line sent as translation context (A16).
+/// Fast live captions use a tighter budget (80 chars) so prefill stays within the +10% latency gate.
+const MAX_PREV_CONTEXT_CHARS: usize = 160;
+const MAX_PREV_CONTEXT_CHARS_FAST: usize = 80;
+
+/// Normalize and bound the previous caption line used as translation context (A16).
+pub fn clean_prev_context(prev: Option<&str>) -> Option<String> {
+    clean_prev_context_with_limit(prev, MAX_PREV_CONTEXT_CHARS)
+}
+
+fn clean_prev_context_with_limit(prev: Option<&str>, limit: usize) -> Option<String> {
+    let raw = prev?;
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let count = collapsed.chars().count();
+    if count <= limit {
+        return Some(collapsed);
+    }
+    // Keep the tail of the previous line (closest pronoun/entity antecedents).
+    let skip = count - limit;
+    let tail: String = collapsed.chars().skip(skip).collect();
+    let trimmed = tail.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// (system, user, max_tokens) for `/translate` with optional glossary term hints.
 pub fn translate_prompt_with_hints(
     text: &str,
@@ -348,6 +376,19 @@ pub fn translate_prompt_with_hints(
     tgt: &str,
     fast: bool,
     hints: Option<&str>,
+) -> (String, String, usize) {
+    translate_prompt_with_context(text, src, tgt, fast, hints, None)
+}
+
+/// (system, user, max_tokens) for `/translate` with optional glossary term hints and previous
+/// caption line context (A16).
+pub fn translate_prompt_with_context(
+    text: &str,
+    src: &str,
+    tgt: &str,
+    fast: bool,
+    hints: Option<&str>,
+    prev: Option<&str>,
 ) -> (String, String, usize) {
     let answer = answer_in(src, tgt);
     let mut system = if fast {
@@ -373,6 +414,15 @@ pub fn translate_prompt_with_hints(
         system.push(' ');
         system.push_str(h);
     }
+    let prev_limit = if fast {
+        MAX_PREV_CONTEXT_CHARS_FAST
+    } else {
+        MAX_PREV_CONTEXT_CHARS
+    };
+    if let Some(p) = clean_prev_context_with_limit(prev, prev_limit) {
+        system.push_str(" Context (do not translate): ");
+        system.push_str(&p);
+    }
     if fast {
         (system, text.trim().to_string(), fast_token_cap(text, tgt))
     } else {
@@ -397,6 +447,37 @@ pub fn refine_prompt(text: &str, draft: &str, src: &str, tgt: &str) -> (String, 
             if draft.is_empty() { "(none)" } else { draft }
         ),
     )
+}
+
+/// Gemma 3 chat template for one system + one user turn (TranslateGemma / Gemma SEA-LION).
+pub fn gemma_chat_prompt(system: &str, user: &str) -> String {
+    if system.trim().is_empty() {
+        format!("<bos><start_of_turn>user\n{user}<end_of_turn>\n<start_of_turn>model\n")
+    } else {
+        format!("<bos><start_of_turn>user\n{system}\n\n{user}<end_of_turn>\n<start_of_turn>model\n")
+    }
+}
+
+/// Gemma 3 chat template for a system prompt and conversation turns.
+pub fn gemma_chat_prompt_turns(system: &str, turns: &[(String, String)]) -> String {
+    let mut prompt = String::from("<bos>");
+    let mut sys_pending = !system.trim().is_empty();
+    for (role, content) in turns {
+        let gemma_role = if role == "assistant" { "model" } else { "user" };
+        prompt.push_str(&format!("<start_of_turn>{gemma_role}\n"));
+        if sys_pending && gemma_role == "user" {
+            prompt.push_str(system);
+            prompt.push_str("\n\n");
+            sys_pending = false;
+        }
+        prompt.push_str(content);
+        prompt.push_str("<end_of_turn>\n");
+    }
+    if sys_pending {
+        prompt.push_str(&format!("<start_of_turn>user\n{system}<end_of_turn>\n"));
+    }
+    prompt.push_str("<start_of_turn>model\n");
+    prompt
 }
 
 /// Qwen2.5 chat template for one system + one user turn, generation prompt on.
@@ -451,23 +532,101 @@ fn gguf_strings<'a>(content: &'a Content, key: &str) -> Result<Vec<&'a str>> {
         .collect()
 }
 
-/// The tokenizer.json equivalent of a GGUF's `tokenizer.ggml.*` (gpt2 BPE, Qwen split):
-/// the GGUF repos ship no tokenizer.json, so it is rebuilt the way llama.cpp reads it.
+/// Build a SentencePiece Unigram `Tokenizer` from GGUF `"llama"` metadata (used by Gemma 3 GGUFs).
+fn build_unigram_gguf_tokenizer(
+    tokens: &[&str],
+    scores: &[f64],
+    types: &[i32],
+    unk_id: u32,
+    add_space_prefix: bool,
+) -> Result<Tokenizer> {
+    let vocab: Vec<Value> = tokens
+        .iter()
+        .enumerate()
+        .map(|(id, t)| {
+            let score = scores.get(id).copied().unwrap_or(0.0);
+            json!([t, score])
+        })
+        .collect();
+    let added: Vec<Value> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(id, _)| matches!(types.get(*id), Some(3 | 4)))
+        .map(|(id, t)| {
+            json!({"id": id, "content": t, "single_word": false, "lstrip": false,
+                   "rstrip": false, "normalized": false, "special": types[id] == 3})
+        })
+        .collect();
+    let prepend = if add_space_prefix { "always" } else { "never" };
+    let spec = json!({
+        "version": "1.0",
+        "added_tokens": added,
+        "normalizer": null,
+        "pre_tokenizer": {
+            "type": "Metaspace",
+            "replacement": "\u{2581}",
+            "prepend_scheme": prepend,
+            "split": true,
+        },
+        "post_processor": null,
+        "decoder": {
+            "type": "Sequence",
+            "decoders": [
+                {"type": "Replace", "pattern": {"String": "\u{2581}"}, "content": " "},
+                {"type": "ByteFallback"},
+                {"type": "Fuse"},
+            ]
+        },
+        "model": {
+            "type": "Unigram",
+            "vocab": vocab,
+            "unk_id": unk_id,
+            "byte_fallback": true,
+        },
+    });
+    spec.to_string()
+        .parse()
+        .map_err(|e| anyhow!("gguf unigram tokenizer: {e}"))
+}
+
+/// The tokenizer.json equivalent of a GGUF's `tokenizer.ggml.*` (`gpt2` BPE for Qwen3, or
+/// `llama` SentencePiece Unigram for Gemma 3): GGUF repos ship no tokenizer.json, so it is
+/// rebuilt the way llama.cpp reads it.
 pub fn gguf_tokenizer(content: &Content) -> Result<Tokenizer> {
     let model = content
         .metadata
         .get("tokenizer.ggml.model")
         .and_then(|v| v.to_string().ok())
         .map(String::as_str);
-    if model != Some("gpt2") {
-        bail!("unsupported gguf tokenizer {model:?}");
-    }
     let tokens = gguf_strings(content, "tokenizer.ggml.tokens")?;
-    let merges = gguf_strings(content, "tokenizer.ggml.merges")?;
     let types: Vec<i32> = match content.metadata.get("tokenizer.ggml.token_type") {
         Some(Gv::Array(values)) => values.iter().map(|v| v.to_i32().unwrap_or(1)).collect(),
         _ => vec![1; tokens.len()],
     };
+    if model == Some("llama") {
+        let scores: Vec<f64> = match content.metadata.get("tokenizer.ggml.scores") {
+            Some(Gv::Array(values)) => values
+                .iter()
+                .map(|v| v.to_f32().map(f64::from).unwrap_or(0.0))
+                .collect(),
+            _ => vec![0.0; tokens.len()],
+        };
+        let unk_id = content
+            .metadata
+            .get("tokenizer.ggml.unknown_token_id")
+            .and_then(|v| v.to_u32().ok())
+            .unwrap_or(3);
+        let add_space_prefix = content
+            .metadata
+            .get("tokenizer.ggml.add_space_prefix")
+            .and_then(|v| v.to_bool().ok())
+            .unwrap_or(false);
+        return build_unigram_gguf_tokenizer(&tokens, &scores, &types, unk_id, add_space_prefix);
+    }
+    if model != Some("gpt2") {
+        bail!("unsupported gguf tokenizer {model:?}");
+    }
+    let merges = gguf_strings(content, "tokenizer.ggml.merges")?;
     let vocab: Map<String, Value> = tokens
         .iter()
         .enumerate()
@@ -509,6 +668,8 @@ enum Model {
     Qwen2(ModelForCausalLM),
     /// Qwen3 answers after an empty think block (its non-thinking mode).
     Qwen3Q(Qwen3Q),
+    /// Gemma 3 quantized GGUF (TranslateGemma 4B, Gemma SEA-LION v4 4B).
+    Gemma3Q(Gemma3Q),
 }
 
 pub struct Translator {
@@ -520,7 +681,7 @@ pub struct Translator {
 }
 
 fn stop_ids(tokenizer: &Tokenizer) -> Vec<u32> {
-    ["<|im_end|>", "<|endoftext|>"]
+    ["<|im_end|>", "<|endoftext|>", "<end_of_turn>", "<eos>"]
         .iter()
         .filter_map(|t| tokenizer.token_to_id(t))
         .collect()
@@ -533,10 +694,20 @@ impl Translator {
             let mut reader = std::fs::File::open(&path)?;
             let content = Content::read(&mut reader).map_err(|e| anyhow!("{e}"))?;
             let tokenizer = gguf_tokenizer(&content)?;
-            let model = Qwen3Q::from_gguf(content, &mut reader, &device)?;
+            let arch = content
+                .metadata
+                .get("general.architecture")
+                .and_then(|v| v.to_string().ok())
+                .map(String::as_str);
+            let model = match arch {
+                Some("gemma3") => {
+                    Model::Gemma3Q(Gemma3Q::from_gguf(content, &mut reader, &device)?)
+                }
+                _ => Model::Qwen3Q(Qwen3Q::from_gguf(content, &mut reader, &device)?),
+            };
             return Ok(Self {
                 repo_id: repo_id.to_string(),
-                model: Model::Qwen3Q(model),
+                model,
                 stops: stop_ids(&tokenizer),
                 tokenizer,
                 device,
@@ -564,10 +735,25 @@ impl Translator {
         })
     }
 
+    fn format_prompt(&self, system: &str, user: &str) -> String {
+        match self.model {
+            Model::Gemma3Q(_) => gemma_chat_prompt(system, user),
+            Model::Qwen2(_) | Model::Qwen3Q(_) => chat_prompt(system, user),
+        }
+    }
+
+    fn format_turns(&self, system: &str, turns: &[(String, String)]) -> String {
+        match self.model {
+            Model::Gemma3Q(_) => gemma_chat_prompt_turns(system, turns),
+            Model::Qwen2(_) | Model::Qwen3Q(_) => chat_prompt_turns(system, turns),
+        }
+    }
+
     /// Greedy generation (MLX `generate` default is temperature 0).
     pub fn generate(&mut self, system: &str, user: &str, max_tokens: usize) -> Result<String> {
         let mut text = String::new();
-        self.run(&chat_prompt(system, user), max_tokens, &mut |decoded| {
+        let prompt = self.format_prompt(system, user);
+        self.run(&prompt, max_tokens, &mut |decoded| {
             text = decoded.to_string();
             true
         })?;
@@ -585,7 +771,8 @@ impl Translator {
         let (system, user, max_tokens) = translate_prompt(text, src, tgt, fast);
         let mut answer = String::new();
         let mut tokens = 0usize;
-        self.run(&chat_prompt(&system, &user), max_tokens, &mut |decoded| {
+        let prompt = self.format_prompt(&system, &user);
+        self.run(&prompt, max_tokens, &mut |decoded| {
             answer = decoded.to_string();
             tokens += 1;
             true
@@ -602,18 +789,15 @@ impl Translator {
         on_piece: &mut dyn FnMut(&str) -> bool,
     ) -> Result<()> {
         let mut sent = 0;
-        self.run(
-            &chat_prompt_turns(system, turns),
-            max_tokens,
-            &mut |decoded| {
-                let piece = fresh_piece(decoded, sent);
-                if piece.is_empty() {
-                    return true;
-                }
-                sent += piece.len();
-                on_piece(piece)
-            },
-        )
+        let prompt = self.format_turns(system, turns);
+        self.run(&prompt, max_tokens, &mut |decoded| {
+            let piece = fresh_piece(decoded, sent);
+            if piece.is_empty() {
+                return true;
+            }
+            sent += piece.len();
+            on_piece(piece)
+        })
     }
 
     /// Generates until a stop token, `max_tokens`, or `seen` returns false; `seen` gets the
@@ -625,7 +809,7 @@ impl Translator {
         seen: &mut dyn FnMut(&str) -> bool,
     ) -> Result<()> {
         let prompt = match self.model {
-            Model::Qwen2(_) => prompt.to_string(),
+            Model::Qwen2(_) | Model::Gemma3Q(_) => prompt.to_string(),
             Model::Qwen3Q(_) => format!("{prompt}<think>\n\n</think>\n\n"),
         };
         let ids = self
@@ -637,6 +821,8 @@ impl Translator {
         match &mut self.model {
             Model::Qwen2(m) => m.clear_kv_cache(),
             Model::Qwen3Q(m) => m.clear_kv_cache(),
+            // Gemma3Q resets its KV cache automatically whenever `index_pos == 0`.
+            Model::Gemma3Q(_) => {}
         }
         let mut out: Vec<u32> = Vec::new();
         let mut input = ids.clone();
@@ -646,8 +832,9 @@ impl Translator {
             let logits = match &mut self.model {
                 Model::Qwen2(m) => m.forward(&tensor, offset)?,
                 Model::Qwen3Q(m) => m.forward(&tensor, offset)?,
+                Model::Gemma3Q(m) => m.forward(&tensor, offset)?,
             };
-            // (1, 1, vocab) for Qwen2, (1, vocab) for quantized Qwen3.
+            // (1, 1, vocab) for Qwen2, (1, vocab) for quantized Qwen3 / Gemma3.
             let logits = logits.flatten_all()?.to_dtype(DType::F32)?;
             let next = logits.argmax(0)?.to_scalar::<u32>()?;
             offset += input.len();
@@ -668,7 +855,7 @@ impl Translator {
     }
 
     pub fn translate(&mut self, text: &str, src: &str, tgt: &str, fast: bool) -> Result<String> {
-        self.translate_with_hints(text, src, tgt, fast, None)
+        self.translate_with_context(text, src, tgt, fast, None, None)
     }
 
     pub fn translate_with_hints(
@@ -679,7 +866,20 @@ impl Translator {
         fast: bool,
         hints: Option<&str>,
     ) -> Result<String> {
-        let (system, user, max_tokens) = translate_prompt_with_hints(text, src, tgt, fast, hints);
+        self.translate_with_context(text, src, tgt, fast, hints, None)
+    }
+
+    pub fn translate_with_context(
+        &mut self,
+        text: &str,
+        src: &str,
+        tgt: &str,
+        fast: bool,
+        hints: Option<&str>,
+        prev: Option<&str>,
+    ) -> Result<String> {
+        let (system, user, max_tokens) =
+            translate_prompt_with_context(text, src, tgt, fast, hints, prev);
         translate_with_script_retry(&system, &user, tgt, max_tokens, |sys, usr, max| {
             self.generate(sys, usr, max)
         })
@@ -987,5 +1187,110 @@ mod tests {
             translate_prompt_with_hints("Check wellhead", "en", "th", true, Some(&hint));
         assert!(system.ends_with(&hint), "{system}");
         assert!(!system.contains('\n') && !system.contains("  "), "{system}");
+    }
+
+    #[test]
+    fn context_prompt_appends_bounded_prev_line_and_skips_empty() {
+        let (sys_none, user_none, _) = translate_prompt_with_context(
+            "We will replace it tonight.",
+            "en",
+            "id",
+            true,
+            None,
+            None,
+        );
+        let (sys_ws, _, _) = translate_prompt_with_context(
+            "We will replace it tonight.",
+            "en",
+            "id",
+            true,
+            None,
+            Some("   \n\t  "),
+        );
+        assert_eq!(sys_none, sys_ws);
+        assert_eq!(user_none, "We will replace it tonight.");
+
+        let (sys_ctx, user_ctx, _) = translate_prompt_with_context(
+            "We will replace it tonight.",
+            "en",
+            "id",
+            true,
+            Some("Keep these terms exactly as written: SIMOPS."),
+            Some("The offshore compressor\n tripped on high pressure."),
+        );
+        assert_eq!(user_ctx, "We will replace it tonight.");
+        assert!(sys_ctx.contains("Keep these terms exactly as written: SIMOPS."));
+        assert!(sys_ctx.contains(
+            "Context (do not translate): The offshore compressor tripped on high pressure."
+        ));
+        assert!(!sys_ctx.contains('\n'));
+
+        let long_prev = "a ".repeat(150) + "compressor valve";
+        let bounded = clean_prev_context(Some(&long_prev)).unwrap();
+        assert!(bounded.chars().count() <= MAX_PREV_CONTEXT_CHARS);
+        assert!(bounded.ends_with("compressor valve"));
+
+        let (sys_fast, _, _) =
+            translate_prompt_with_context("Replace it.", "en", "id", true, None, Some(&long_prev));
+        let ctx_part = sys_fast
+            .split("Context (do not translate): ")
+            .nth(1)
+            .unwrap();
+        assert!(ctx_part.chars().count() <= MAX_PREV_CONTEXT_CHARS_FAST);
+    }
+
+    #[test]
+    fn gemma3_gguf_names_template_and_unigram_tokenizer_work() {
+        assert_eq!(
+            gguf_file("bullerwins/translategemma-4b-it-GGUF").as_deref(),
+            Some("translategemma-4b-it-Q4_K_M.gguf")
+        );
+        assert_eq!(
+            gguf_file("aisingapore/Gemma-SEA-LION-v4-4B-VL-GGUF").as_deref(),
+            Some("Gemma-SEA-LION-v4-4B-VL-Q4_K_M.gguf")
+        );
+        let prompt = gemma_chat_prompt("Translate to Thai.", "Check the valve.");
+        assert_eq!(
+            prompt,
+            "<bos><start_of_turn>user\nTranslate to Thai.\n\nCheck the valve.<end_of_turn>\n<start_of_turn>model\n"
+        );
+        let turns = vec![
+            ("user".into(), "Hello".into()),
+            ("assistant".into(), "Hi".into()),
+            ("user".into(), "Next".into()),
+        ];
+        let tp = gemma_chat_prompt_turns("Sys", &turns);
+        assert!(tp.starts_with("<bos><start_of_turn>user\nSys\n\nHello<end_of_turn>\n"));
+        assert!(tp.contains("<start_of_turn>model\nHi<end_of_turn>\n"));
+        assert!(tp.ends_with("<start_of_turn>user\nNext<end_of_turn>\n<start_of_turn>model\n"));
+
+        // Minimal SentencePiece Unigram tokenizer with byte fallback + Gemma control tokens.
+        let mut tokens: Vec<String> = vec![
+            "<pad>".into(),
+            "<eos>".into(),
+            "<bos>".into(),
+            "<unk>".into(),
+            "<start_of_turn>".into(),
+            "<end_of_turn>".into(),
+            "\u{2581}hello".into(),
+            "hello".into(),
+            "\u{2581}world".into(),
+            "\u{2581}".into(),
+        ];
+        let mut types: Vec<i32> = vec![3, 3, 3, 2, 3, 3, 1, 1, 1, 1];
+        for b in 0u8..=255 {
+            tokens.push(format!("<0x{b:02X}>"));
+            types.push(6);
+        }
+        let scores = vec![-1.0; tokens.len()];
+        let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
+        let tok = build_unigram_gguf_tokenizer(&refs, &scores, &types, 3, false).unwrap();
+        let stops = stop_ids(&tok);
+        assert!(stops.contains(&1)); // <eos>
+        assert!(stops.contains(&5)); // <end_of_turn>
+        let enc = tok.encode("<bos>hello world สวัสดี", false).unwrap();
+        assert_eq!(enc.get_ids()[0], 2); // <bos>
+        let dec = tok.decode(enc.get_ids(), true).unwrap();
+        assert_eq!(dec, "hello world สวัสดี");
     }
 }

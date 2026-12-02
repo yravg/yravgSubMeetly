@@ -508,6 +508,17 @@ impl Ml {
         tgt: &str,
         hints: Option<&str>,
     ) -> Result<(String, String, &'static str)> {
+        self.translate_fast_with_via_context(text, src, tgt, hints, None)
+    }
+
+    pub fn translate_fast_with_via_context(
+        &self,
+        text: &str,
+        src: &str,
+        tgt: &str,
+        hints: Option<&str>,
+        prev: Option<&str>,
+    ) -> Result<(String, String, &'static str)> {
         if let Some(repo) = pair_repo(src, tgt) {
             if let Ok(cache) = self.downloaded_dir(repo, Kind::PairMt) {
                 let mut guard = lock(&self.pair);
@@ -522,8 +533,8 @@ impl Ml {
             }
         }
         let model_id = self.translate_id().unwrap_or_default();
-        let out =
-            self.with_translator(|mt| mt.translate_with_hints(text, src, tgt, true, hints))?;
+        let out = self
+            .with_translator(|mt| mt.translate_with_context(text, src, tgt, true, hints, prev))?;
         Ok((out, model_id, "llm"))
     }
 
